@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { APIRoute } from "astro";
 import { hashPassword } from "../../../lib/adminpass";
+import { revokeAdminSessions } from "../../../lib/admin-session";
 
 // One-time admin password reset. The token lives in the settings table as
 // 'admin_reset_token' with value '<token>:<expiryEpochMs>'. A successful
@@ -34,6 +35,7 @@ export const POST: APIRoute = async ({ request }) => {
     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
   ).bind(hash, now).run();
   await e.DB.prepare("DELETE FROM settings WHERE key = 'admin_reset_token'").run();
+  await revokeAdminSessions(e.DB, now);
 
   return Response.json({ ok: true });
 };

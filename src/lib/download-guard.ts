@@ -184,23 +184,28 @@ export async function consumeDownload(
   format: DownloadFileKind
 ): Promise<{ ok: boolean; count: number; limit: number }> {
   await ensureDownloadCountsTable(db);
-  const row = (await db
-    .prepare("SELECT download_count FROM download_counts WHERE grant_key = ? AND slug = ? AND file_kind = ?")
-    .bind(grant.grantKey, slug, format)
-    .first()) as any;
-  const current = Number(row?.download_count || 0);
-  if (current >= DOWNLOAD_LIMIT) return { ok: false, count: current, limit: DOWNLOAD_LIMIT };
   const now = Math.floor(Date.now() / 1000);
-  await db
+  // Single atomic conditional upsert so concurrent requests at
+  // download_count = DOWNLOAD_LIMIT - 1 cannot both pass the cap.
+  const updated = (await db
     .prepare(
       `INSERT INTO download_counts (grant_key, order_id, slug, file_kind, download_count, updated_at)
        VALUES (?, ?, ?, ?, 1, ?)
        ON CONFLICT (grant_key, slug, file_kind)
-       DO UPDATE SET download_count = download_count + 1, updated_at = excluded.updated_at`
+       DO UPDATE SET download_count = download_counts.download_count + 1, updated_at = excluded.updated_at
+       WHERE download_counts.download_count < ?
+       RETURNING download_count`
     )
-    .bind(grant.grantKey, grant.orderId, slug, format, now)
-    .run();
-  return { ok: true, count: current + 1, limit: DOWNLOAD_LIMIT };
+    .bind(grant.grantKey, grant.orderId, slug, format, now, DOWNLOAD_LIMIT)
+    .first()) as any;
+  if (updated && updated.download_count != null) {
+    return { ok: true, count: Number(updated.download_count), limit: DOWNLOAD_LIMIT };
+  }
+  const row = (await db
+    .prepare("SELECT download_count FROM download_counts WHERE grant_key = ? AND slug = ? AND file_kind = ?")
+    .bind(grant.grantKey, slug, format)
+    .first()) as any;
+  return { ok: false, count: Number(row?.download_count || DOWNLOAD_LIMIT), limit: DOWNLOAD_LIMIT };
 }
 
 export interface DownloadCountRow {

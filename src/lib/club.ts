@@ -742,6 +742,28 @@ function subscriptionIdOfValue(value: any): string {
   return "";
 }
 
+// Find the current billing period end on a Stripe subscription across
+// API shapes: Stripe API 2025-03-31+ (SDK v23) moved current_period_end
+// onto each SubscriptionItem (subscription.items.data[*]), while older
+// API versions exposed it directly on the subscription root.
+export function subscriptionPeriodEnd(subscription: any): number {
+  if (!subscription || typeof subscription !== "object") return 0;
+  const items = subscription.items?.data;
+  if (Array.isArray(items)) {
+    let best = 0;
+    for (const item of items) {
+      const end = Number(item?.current_period_end || 0);
+      if (Number.isFinite(end) && end > best) best = end;
+    }
+    if (best > 0) return best;
+  }
+  const direct = Number(subscription.current_period_end || 0);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const cancelAt = Number(subscription.cancel_at || 0);
+  if (Number.isFinite(cancelAt) && cancelAt > 0) return cancelAt;
+  return 0;
+}
+
 // Find the subscription id on a Stripe invoice across API shapes
 // (invoice.subscription on older versions; parent.subscription_details
 // on newer ones; the first subscription line as a fallback).

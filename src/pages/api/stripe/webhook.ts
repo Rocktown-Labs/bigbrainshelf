@@ -46,8 +46,14 @@ export const POST: APIRoute = async ({ request }) => {
   }
 
   try {
-    if (event.type === "checkout.session.completed") {
+    if (
+      event.type === "checkout.session.completed" ||
+      event.type === "checkout.session.async_payment_succeeded"
+    ) {
       const s = event.data.object as Stripe.Checkout.Session;
+      const isPaid =
+        event.type === "checkout.session.async_payment_succeeded" ||
+        s.payment_status === "paid";
       // Only the account-bound club checkout (metadata club=1) takes
       // the membership-only path. A STORE checkout that happens to
       // run in subscription mode because its cart carried a club
@@ -58,7 +64,7 @@ export const POST: APIRoute = async ({ request }) => {
       if ((s.metadata as any)?.club === "1") {
         // Book Club membership: activate (or upgrade the founding
         // reservation) instead of completing a store order.
-        if (s.payment_status === "paid") {
+        if (isPaid) {
           await activateClubFromSession(e.DB, s, stripe);
           await markWebhookEventProcessed(e.DB, event.id, "club membership activated");
           emitStoreEvent("club_subscription_created", {
@@ -69,7 +75,7 @@ export const POST: APIRoute = async ({ request }) => {
         } else {
           await markWebhookEventProcessed(e.DB, event.id, `club ignored: payment_status=${s.payment_status}`);
         }
-      } else if (s.payment_status === "paid") {
+      } else if (isPaid) {
         const order = await processCheckoutCompleted(e.DB, SITE, s, e);
         // Book Club funnel (Workstream 3): schedule the day-3 follow-up
         // from news@ for buyers who are not paid members and have not
@@ -109,10 +115,19 @@ export const POST: APIRoute = async ({ request }) => {
       } else {
         await markWebhookEventProcessed(e.DB, event.id, `ignored: payment_status=${s.payment_status}`);
       }
-    } else if (event.type === "checkout.session.expired") {
+    } else if (
+      event.type === "checkout.session.expired" ||
+      event.type === "checkout.session.async_payment_failed"
+    ) {
       const s = event.data.object as Stripe.Checkout.Session;
       await expireOrderBySession(e.DB, s.id);
-      await markWebhookEventProcessed(e.DB, event.id, "pending order expired");
+      await markWebhookEventProcessed(
+        e.DB,
+        event.id,
+        event.type === "checkout.session.async_payment_failed"
+          ? "pending order expired (async payment failed)"
+          : "pending order expired"
+      );
     } else if (event.type === "customer.subscription.deleted") {
       const sub = event.data.object as Stripe.Subscription;
       await cancelClubBySubscription(e.DB, sub.id);

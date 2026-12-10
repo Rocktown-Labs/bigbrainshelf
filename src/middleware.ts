@@ -1,6 +1,11 @@
 import { env } from "cloudflare:workers";
 import { defineMiddleware } from "astro:middleware";
 import { isAdminEmail } from "./lib/admins";
+import {
+  createAdminSession,
+  verifyAdminSession,
+  readAdminSessionRevokedAt,
+} from "./lib/admin-session";
 import { getAuth } from "./lib/auth";
 import { classifyApiRoute, isLocalDevHostname } from "./lib/route-policy";
 import { reportErrorToSentry } from "./lib/sentry";
@@ -11,41 +16,9 @@ import {
   EDGE_CACHE_STORE_CONTROL,
 } from "./lib/edge-cache";
 
-// Simple signed session cookie. Value: base64(payload).base64(signature)
-// Payload: { email, exp }. Signature: HMAC-SHA256(payload, secret).
-
-async function sign(data: string, secret: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
-  return btoa(String.fromCharCode(...new Uint8Array(sig)));
-}
-
-async function verifySession(cookie: string | null, secret: string): Promise<string | null> {
-  if (!cookie) return null;
-  try {
-    const [payloadB64, sigB64] = cookie.split(".");
-    if (!payloadB64 || !sigB64) return null;
-    const expected = await sign(payloadB64, secret);
-    if (expected !== sigB64) return null;
-    const payload = JSON.parse(atob(payloadB64));
-    if (payload.exp < Date.now() / 1000) return null;
-    if (!isAdminEmail(payload.email)) return null;
-    return payload.email;
-  } catch {
-    return null;
-  }
-}
-
+// Simple signed session cookie backed by src/lib/admin-session.ts.
 export async function createSession(email: string, secret: string): Promise<string> {
-  const payload = btoa(JSON.stringify({
-    email,
-    exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600, // 7 days
-  }));
-  const sig = await sign(payload, secret);
-  return `${payload}.${sig}`;
+  return createAdminSession(email, secret);
 }
 
 function getCookie(request: Request, name: string): string | null {
@@ -76,7 +49,11 @@ const gate = async (context: any, next: any) => {
   }
 
   const sessionCookie = getCookie(context.request, "admin_session");
-  let email = await verifySession(sessionCookie, secret);
+  let email: string | null = null;
+  if (sessionCookie) {
+    const revokedAt = await readAdminSessionRevokedAt(e?.DB);
+    email = await verifyAdminSession(sessionCookie, secret, revokedAt);
+  }
 
   // Unified auth bridge: if no legacy admin_session cookie is present on an
   // admin route, also accept a valid better-auth session for an admin email.

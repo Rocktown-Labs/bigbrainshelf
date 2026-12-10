@@ -121,6 +121,7 @@ export function getAuth() {
       enabled: true,
       requireEmailVerification: false,
       minPasswordLength: 8,
+      revokeSessionsOnPasswordReset: true,
       // Password resets ride the same outbox as everything else
       // (branded template at render time) and flush immediately:
       // a reset link cannot wait for the quarter-hour tick.
