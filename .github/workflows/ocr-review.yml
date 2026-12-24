@@ -93,9 +93,14 @@ jobs:
         with:
           llm_url: https://api.cloudflare.com/client/v4/accounts/${{ vars.CLOUDFLARE_ACCOUNT_ID }}/ai/v1
           llm_auth_token: ${{ secrets.CLOUDFLARE_WORKERS_AI_TOKEN }}
-          llm_model: ${{ vars.OCR_LLM_MODEL || '@cf/moonshotai/kimi-k2.7-code' }}
+          # @cf/moonshotai/kimi-k2.7-code was retired on 2026-11-20 and now
+          # returns HTTP 410 Gone. DeepSeek V4.1 Flash 1214 is Cloudflare's
+          # live frontier successor for coding-agent and tool-calling work.
+          # Cap reasoning at low so reviews stay within the time/token budget.
+          llm_model: ${{ vars.OCR_LLM_MODEL || '@cf/deepseek-ai/deepseek-v4.1-flash-1214' }}
           llm_use_anthropic: 'false'
           llm_protocol: openai
+          llm_reasoning_effort: low
           ocr_version: '1.15.1'
 
           # Review behaviour. Effort drives how many rounds a file gets;
