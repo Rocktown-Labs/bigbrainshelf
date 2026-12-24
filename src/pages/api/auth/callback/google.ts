@@ -2,24 +2,7 @@ import { env } from "cloudflare:workers";
 import type { APIRoute } from "astro";
 
 import { isAdminEmail } from "../../../../lib/admins";
-
-async function sign(data: string, secret: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
-  return btoa(String.fromCharCode(...new Uint8Array(sig)));
-}
-
-async function createSession(email: string, secret: string): Promise<string> {
-  const payload = btoa(JSON.stringify({
-    email,
-    exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600,
-  }));
-  const sig = await sign(payload, secret);
-  return `${payload}.${sig}`;
-}
+import { createAdminSession, adminSessionCookie } from "../../../../lib/admin-session";
 
 // Step 2: Google redirects back here with ?code=...&state=...
 // Two flows share this callback path (the URI registered in the Google
@@ -86,11 +69,11 @@ export const GET: APIRoute = async ({ request, url }) => {
     return Response.redirect(`${origin}/admin/login?error=not_admin`, 302);
   }
 
-  const session = await createSession(user.email.toLowerCase(), e.BETTER_AUTH_SECRET);
+  const session = await createAdminSession(user.email.toLowerCase(), e.BETTER_AUTH_SECRET);
   // Response.redirect() returns immutable headers in Workers; build a fresh
   // Response so the session cookie can be attached.
   const headers = new Headers({ Location: `${origin}/admin` });
-  headers.append("Set-Cookie", `admin_session=${session}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${7 * 24 * 3600}`);
+  headers.append("Set-Cookie", adminSessionCookie(session));
   // Route 2 (2026-10-31): also mint a better-auth session so the
   // admin plugin endpoints work from /admin for owner sign-ins.
   const { createBridgeSessionCookie } = await import("../../../../lib/auth");

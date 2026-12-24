@@ -1,6 +1,12 @@
 import { env } from "cloudflare:workers";
 import { defineMiddleware } from "astro:middleware";
 import { isAdminEmail } from "./lib/admins";
+import {
+  createAdminSession,
+  verifyAdminSession,
+  readAdminSessionRevokedAt,
+  isBridgeAdminSessionFresh,
+} from "./lib/admin-session";
 import { getAuth } from "./lib/auth";
 import { classifyApiRoute, isLocalDevHostname } from "./lib/route-policy";
 import { reportErrorToSentry } from "./lib/sentry";
@@ -11,41 +17,9 @@ import {
   EDGE_CACHE_STORE_CONTROL,
 } from "./lib/edge-cache";
 
-// Simple signed session cookie. Value: base64(payload).base64(signature)
-// Payload: { email, exp }. Signature: HMAC-SHA256(payload, secret).
-
-async function sign(data: string, secret: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw", new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
-  return btoa(String.fromCharCode(...new Uint8Array(sig)));
-}
-
-async function verifySession(cookie: string | null, secret: string): Promise<string | null> {
-  if (!cookie) return null;
-  try {
-    const [payloadB64, sigB64] = cookie.split(".");
-    if (!payloadB64 || !sigB64) return null;
-    const expected = await sign(payloadB64, secret);
-    if (expected !== sigB64) return null;
-    const payload = JSON.parse(atob(payloadB64));
-    if (payload.exp < Date.now() / 1000) return null;
-    if (!isAdminEmail(payload.email)) return null;
-    return payload.email;
-  } catch {
-    return null;
-  }
-}
-
+// Simple signed session cookie backed by src/lib/admin-session.ts.
 export async function createSession(email: string, secret: string): Promise<string> {
-  const payload = btoa(JSON.stringify({
-    email,
-    exp: Math.floor(Date.now() / 1000) + 7 * 24 * 3600, // 7 days
-  }));
-  const sig = await sign(payload, secret);
-  return `${payload}.${sig}`;
+  return createAdminSession(email, secret);
 }
 
 function getCookie(request: Request, name: string): string | null {
@@ -76,15 +50,37 @@ const gate = async (context: any, next: any) => {
   }
 
   const sessionCookie = getCookie(context.request, "admin_session");
-  let email = await verifySession(sessionCookie, secret);
+  const onAuthSurface = pathname.startsWith("/admin") || pathname.startsWith("/api/");
+  let email: string | null = null;
+  let revokedAtPromise: Promise<number | null> | null = null;
+  const loadRevokedAt = () => (revokedAtPromise ??= readAdminSessionRevokedAt(e?.DB));
+
+  if (sessionCookie) {
+    // Verify signature and expiry before reading D1, so forged or stale
+    // cookies cannot trigger a settings lookup on every request.
+    const candidate = await verifyAdminSession(sessionCookie, secret);
+    if (candidate) {
+      const cutoff = await loadRevokedAt();
+      // A failed revocation lookup (null) fails closed.
+      email = cutoff === null ? null : await verifyAdminSession(sessionCookie, secret, cutoff);
+    }
+  }
 
   // Unified auth bridge: if no legacy admin_session cookie is present on an
   // admin route, also accept a valid better-auth session for an admin email.
-  if (!email && (pathname.startsWith("/admin") || pathname.startsWith("/api/")) && hasSessionCookie(context.request.headers.get("Cookie"))) {
+  if (!email && onAuthSurface && hasSessionCookie(context.request.headers.get("Cookie"))) {
     try {
       const s = await getAuth().api.getSession({ headers: context.request.headers });
       if (s?.user?.email && isAdminEmail(s.user.email)) {
-        email = s.user.email;
+        // Only admin sessions pay for the revocation lookup; customer API
+        // calls with a Better Auth cookie skip the settings read entirely.
+        // Better Auth's signed cookie cache can keep returning a deleted
+        // session for up to 5 minutes; reject bridge sessions minted before
+        // the last admin password reset (and fail closed on lookup errors).
+        const cutoff = await loadRevokedAt();
+        if (isBridgeAdminSessionFresh(s.session?.createdAt, cutoff)) {
+          email = s.user.email;
+        }
       }
     } catch {
       // Fall through to standard admin check

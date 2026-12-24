@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import type { APIRoute } from 'astro';
 import Stripe from "stripe";
 import { getAuth } from "../../../lib/auth";
-import { ensureClubTable, getClubSignup, clubPlanOf } from "../../../lib/club";
+import { ensureClubTable, getClubSignup, clubPlanOf, subscriptionPeriodEnd } from "../../../lib/club";
 
 // POST /api/club/downgrade { action: "schedule" | "undo", plan? }
 //
@@ -60,7 +60,7 @@ export const POST: APIRoute = async ({ request }) => {
       return Response.json({ ok: true, scheduled: false });
     }
     const sub = await stripe.subscriptions.retrieve(subscriptionId);
-    const periodEnd = Number((sub as any).current_period_end || 0);
+    const periodEnd = subscriptionPeriodEnd(sub);
     if (!periodEnd) {
       return Response.json({ error: "We could not read your current billing period. Use Manage billing instead." }, { status: 502 });
     }

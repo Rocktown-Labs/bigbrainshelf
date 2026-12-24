@@ -282,14 +282,31 @@ const { pageEvent, traksEvent } = Astro.props;
           var id = "";
           var hex = "0123456789abcdef";
           for (var i = 0; i < 32; i++) id += hex[Math.floor(Math.random() * 16)];
+          var SENSITIVE_KEYS = "(?:access_token|refresh_token|id_token|token|code|state|order|key|session|sig|signature|email|password|secret|auth)";
+          var SENSITIVE_PAIR = new RegExp("([?&#][^=&#\\s]*" + SENSITIVE_KEYS + "[^=&#\\s]*=)[^&\\s)\"'#]*", "gi");
+          var SENSITIVE_BARE = new RegExp("(\\b[\\w-]*(?:" + SENSITIVE_KEYS + ")[\\w-]*\\s*[=:]\\s*)[\"']?[^\\s\"'&,;}]+", "gi");
+          function scrub(text) {
+            return String(text || "")
+              .replace(SENSITIVE_PAIR, "$1[redacted]")
+              .replace(SENSITIVE_BARE, "$1[redacted]");
+          }
+          // Fail closed: never send the query string or hash to Sentry,
+          // only the origin and path.
+          var safeUrl = location.origin + location.pathname;
+          try {
+            var u = new URL(location.href);
+            safeUrl = scrub(u.origin + u.pathname);
+          } catch (e) {
+            safeUrl = scrub(safeUrl);
+          }
           var event = {
             event_id: id,
             timestamp: Date.now() / 1000,
             platform: "javascript",
             level: "error",
-            exception: { values: [{ type: type || "Error", value: String(value || "Unknown error").slice(0, 500) }] },
-            request: { url: location.href },
-            extra: { stack: stack ? String(stack).slice(0, 4000) : undefined },
+            exception: { values: [{ type: type || "Error", value: scrub(value || "Unknown error").slice(0, 500) }] },
+            request: { url: safeUrl },
+            extra: { stack: stack ? scrub(stack).slice(0, 4000) : undefined },
           };
           var payload = JSON.stringify(event);
           var body =

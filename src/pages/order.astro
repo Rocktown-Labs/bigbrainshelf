@@ -27,6 +27,12 @@ export const prerender = false;
 // States: pending (payment still confirming; the page reloads itself
 // until the webhook lands), complete (items + library links +
 // shipping summary), anything else (a plain not-ready message).
+// Tokenized receipt page: never cache, never index, and never leak the
+// delivery_token in HTTP Referer headers to third parties.
+Astro.response.headers.set("Cache-Control", "private, no-store");
+Astro.response.headers.set("X-Robots-Tag", "noindex, nofollow");
+Astro.response.headers.set("Referrer-Policy", "no-referrer");
+
 const SITE = (env as any).BETTER_AUTH_URL || "https://bigbrainshelf.com";
 const token = String(Astro.url.searchParams.get("token") || "");
 let order: any = null;
@@ -168,12 +174,53 @@ if (complete && order) {
   <meta name="theme-color" content="#1a3454" />
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
   {pending && <meta http-equiv="refresh" content="6" />}
   <title>Your order · Big Brain Shelf</title>
   <SeoHead title="Your order · Big Brain Shelf" />
   <ClientRouter />
   <TransitionHooks />
-  <Tracking traksEvent={purchaseTraksEvent} />
+  {complete && (
+    <script is:inline data-astro-rerun>
+      try {
+        try {
+          if (window.sessionStorage) {
+            window.sessionStorage.removeItem("bbs-order-pending-since");
+            if (location.search) {
+              // Keep the tokenized receipt URL recoverable for a reload of
+              // this tab only; the address bar and history are scrubbed.
+              window.sessionStorage.setItem("bbs-order-receipt-query", location.search);
+            }
+          }
+        } catch (e) {}
+        if (location.search && window.history && window.history.replaceState) {
+          window.history.replaceState(window.history.state, "", location.pathname);
+        }
+      } catch (e) {}
+    </script>
+  )}
+  {!token && (
+    <script is:inline data-astro-rerun>
+      try {
+        if (!window.__bbsReceiptRestoreChecked) {
+          window.__bbsReceiptRestoreChecked = true;
+          var nav = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+          var canRestore = !!nav && (nav.type === "reload" || nav.type === "back_forward");
+          var saved = window.sessionStorage && window.sessionStorage.getItem("bbs-order-receipt-query");
+          if (!canRestore) {
+            // A fresh navigation to /order must never be redirected into an
+            // earlier buyer's receipt (shared-device / stale-tab safety).
+            if (window.sessionStorage) window.sessionStorage.removeItem("bbs-order-receipt-query");
+          } else if (saved && saved.charAt(0) === "?" && /[?&]token=/.test(saved) && !location.search) {
+            window.sessionStorage.removeItem("bbs-order-receipt-query");
+            location.replace(location.pathname + saved);
+          }
+        }
+      } catch (e) {}
+    </script>
+  )}
+  {complete && <Tracking traksEvent={purchaseTraksEvent} />}
 </head>
 <body class="bg-white text-stone-900 antialiased">
   <SiteHeader search cartMode="sheet" />
@@ -190,8 +237,34 @@ if (complete && order) {
     {order && pending && (
       <div class="text-center py-16">
         <h1 class="text-2xl font-bold tracking-tight">Thank you. Your payment is being confirmed.</h1>
-        <p class="text-stone-500 text-sm mt-3">This page refreshes on its own. As soon as your payment lands, your books appear in your library. A receipt is on its way to your email too.</p>
+        <p id="order-pending-live" class="text-stone-500 text-sm mt-3">This page refreshes on its own for a couple of minutes. As soon as your payment lands, your books appear in your library. A receipt is on its way to your email too.</p>
+        <p id="order-pending-slow" hidden class="text-stone-500 text-sm mt-3">This is taking longer than usual. If your payment did not go through you have not been charged; check this page again once your bank confirms the payment, or reply to your receipt email.</p>
+        <a href={token ? `/order?token=${encodeURIComponent(token)}` : "/order"} class="inline-block mt-6 rounded-lg border border-stone-300 text-stone-700 text-sm font-semibold px-5 py-2.5 hover:border-stone-400">Check payment status</a>
       </div>
+    )}
+    {pending && (
+      <script is:inline data-astro-rerun>
+        try {
+          if (window.sessionStorage) {
+            // Stop the 6s meta-refresh loop after two minutes so a failed
+            // async payment cannot spin the receipt (and D1) for hours; the
+            // buyer can still refresh with the status button.
+            var since = Number(window.sessionStorage.getItem("bbs-order-pending-since") || 0);
+            if (!since || Date.now() < since) {
+              since = Date.now();
+              window.sessionStorage.setItem("bbs-order-pending-since", String(since));
+            }
+            if (Date.now() - since > 120000) {
+              var meta = document.querySelector('meta[http-equiv="refresh"]');
+              if (meta && meta.parentNode) meta.parentNode.removeChild(meta);
+              var slow = document.getElementById("order-pending-slow");
+              var live = document.getElementById("order-pending-live");
+              if (slow) slow.hidden = false;
+              if (live) live.hidden = true;
+            }
+          }
+        } catch (e) {}
+      </script>
     )}
 
     {order && !pending && !complete && (
