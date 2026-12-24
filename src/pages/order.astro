@@ -184,15 +184,40 @@ if (complete && order) {
   {complete && (
     <script is:inline data-astro-rerun>
       try {
+        if (window.sessionStorage) {
+          window.sessionStorage.removeItem("bbs-order-pending-since");
+          if (location.search) {
+            // Keep the tokenized receipt URL recoverable for a reload of
+            // this tab only; the address bar and history are scrubbed.
+            window.sessionStorage.setItem("bbs-order-receipt-query", location.search);
+          }
+        }
         if (location.search && window.history && window.history.replaceState) {
-          try {
-            if (window.sessionStorage) {
-              // Keep the tokenized receipt URL recoverable for a reload of
-              // this tab only; the address bar and history are scrubbed.
-              window.sessionStorage.setItem("bbs-order-receipt-query", location.search);
-            }
-          } catch (e) {}
           window.history.replaceState(window.history.state, "", location.pathname);
+        }
+      } catch (e) {}
+    </script>
+  )}
+  {pending && (
+    <script is:inline data-astro-rerun>
+      try {
+        if (window.sessionStorage) {
+          // Stop the 6s meta-refresh loop after two minutes so a failed async
+          // payment cannot spin the receipt (and D1) for hours; the buyer can
+          // still refresh with the status button.
+          var since = Number(window.sessionStorage.getItem("bbs-order-pending-since") || 0);
+          if (!since || Date.now() < since) {
+            since = Date.now();
+            window.sessionStorage.setItem("bbs-order-pending-since", String(since));
+          }
+          if (Date.now() - since > 120000) {
+            var meta = document.querySelector('meta[http-equiv="refresh"]');
+            if (meta && meta.parentNode) meta.parentNode.removeChild(meta);
+            var slow = document.getElementById("order-pending-slow");
+            var live = document.getElementById("order-pending-live");
+            if (slow) slow.hidden = false;
+            if (live) live.hidden = true;
+          }
         }
       } catch (e) {}
     </script>
@@ -234,22 +259,13 @@ if (complete && order) {
     {order && pending && (
       <div class="text-center py-16">
         <h1 class="text-2xl font-bold tracking-tight">Thank you. Your payment is being confirmed.</h1>
-        <p class="text-stone-500 text-sm mt-3">This page refreshes on its own. As soon as your payment lands, your books appear in your library. A receipt is on its way to your email too.</p>
+        <p id="order-pending-live" class="text-stone-500 text-sm mt-3">This page refreshes on its own for a couple of minutes. As soon as your payment lands, your books appear in your library. A receipt is on its way to your email too.</p>
+        <p id="order-pending-slow" hidden class="text-stone-500 text-sm mt-3">This is taking longer than usual. If your payment did not go through you have not been charged; check this page again once your bank confirms the payment, or reply to your receipt email.</p>
+        <a href={token ? `/order?token=${encodeURIComponent(token)}` : "/order"} class="inline-block mt-6 rounded-lg border border-stone-300 text-stone-700 text-sm font-semibold px-5 py-2.5 hover:border-stone-400">Check payment status</a>
       </div>
     )}
 
-    {order && order.status === "payment_failed" && (
-      <div class="text-center py-16">
-        <h1 class="text-2xl font-bold tracking-tight">Your payment did not go through</h1>
-        <p class="text-stone-500 text-sm mt-3">You have not been charged for this order. You can try again from your cart, then check this page once your bank confirms the payment.</p>
-        <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
-          <a href="/cart" class="inline-block rounded-lg bg-orange-600 text-white text-sm font-semibold px-5 py-2.5 hover:bg-orange-700">Back to cart</a>
-          <a href={token ? `/order?token=${encodeURIComponent(token)}` : "/order"} class="inline-block rounded-lg border border-stone-300 text-stone-700 text-sm font-semibold px-5 py-2.5 hover:border-stone-400">Check payment status</a>
-        </div>
-      </div>
-    )}
-
-    {order && !pending && !complete && order.status !== "payment_failed" && (
+    {order && !pending && !complete && (
       <div class="text-center py-16">
         <h1 class="text-2xl font-bold tracking-tight">This order is not ready</h1>
         <p class="text-stone-500 text-sm mt-3">If you just paid, give it a moment and open the link from your order email. If something looks wrong, reply to that email and we will sort it out.</p>

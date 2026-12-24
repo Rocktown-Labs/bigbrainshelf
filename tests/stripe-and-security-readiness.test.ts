@@ -152,15 +152,9 @@ const asyncFailedBlock = asyncFailedIndex >= 0 ? webhookSrc.slice(asyncFailedInd
 assert(
   asyncFailedIndex >= 0 &&
     !asyncFailedBlock.includes("expireOrderBySession") &&
-    asyncFailedBlock.includes("markOrderPaymentFailedBySession") &&
+    !asyncFailedBlock.includes("UPDATE orders") &&
     asyncFailedBlock.includes("still payable"),
-  "async_payment_failed parks the order as payment_failed without expiring a still-payable checkout"
-);
-const ordersSrc = read("src/lib/orders.ts");
-assert(
-  ordersSrc.includes("status IN ('pending', 'payment_failed')") &&
-    ordersSrc.includes("markOrderPaymentFailedBySession"),
-  "expired checkout sessions close both pending and payment_failed orders"
+  "async_payment_failed records the failure without expiring or stranding a still-payable checkout"
 );
 const adminSessionSrc = read("src/lib/admin-session.ts");
 assert(
@@ -198,10 +192,11 @@ assert(
   "/order restores the tokenized receipt URL only on an actual reload, never on fresh navigation"
 );
 assert(
-  orderSrc.includes('order.status === "payment_failed"') &&
-    orderSrc.includes("Your payment did not go through") &&
+  orderSrc.includes("bbs-order-pending-since") &&
+    orderSrc.includes("120000") &&
+    orderSrc.includes("order-pending-slow") &&
     orderSrc.includes("Check payment status"),
-  "/order tells the buyer when an async payment failed and offers a status check"
+  "/order caps the pending refresh loop, shows slow-payment guidance and offers a status check"
 );
 assert(
   orderSrc.includes("{complete && <Tracking traksEvent={purchaseTraksEvent} />}"),
@@ -210,7 +205,7 @@ assert(
 
 const trackingSrc = read("src/components/Tracking.astro");
 assert(
-  trackingSrc.includes("SENSITIVE_KEYS") &&
+  trackingSrc.includes('"(?:access_token|refresh_token|id_token|token|') &&
     trackingSrc.includes("SENSITIVE_PAIR") &&
     trackingSrc.includes("SENSITIVE_BARE") &&
     trackingSrc.includes("u.origin + u.pathname") &&

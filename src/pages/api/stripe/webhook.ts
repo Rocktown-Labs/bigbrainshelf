@@ -6,7 +6,6 @@ import {
   markWebhookEventProcessed,
   processCheckoutCompleted,
   expireOrderBySession,
-  markOrderPaymentFailedBySession,
 } from "../../../lib/orders";
 import {
   activateClubFromSession,
@@ -123,11 +122,10 @@ export const POST: APIRoute = async ({ request }) => {
       await markWebhookEventProcessed(e.DB, event.id, "pending order expired");
     } else if (event.type === "checkout.session.async_payment_failed") {
       // The buyer can retry an async payment until the session expires, so
-      // park the order in a recoverable payment_failed state instead of
-      // expiring it; a later async_payment_succeeded still fulfills it, and
-      // the receipt stops its pending refresh loop.
+      // leave the pending order in place (keeping one pending order per cart)
+      // and do not expire it; checkout.session.expired cleans it up if the
+      // session dies, and a later async_payment_succeeded still fulfills it.
       const s = event.data.object as Stripe.Checkout.Session;
-      await markOrderPaymentFailedBySession(e.DB, s.id);
       await markWebhookEventProcessed(
         e.DB,
         event.id,

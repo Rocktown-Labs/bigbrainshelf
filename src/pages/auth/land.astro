@@ -44,14 +44,19 @@ const safePath = (p: string) =>
   p.startsWith("/") && !p.startsWith("//") && !p.startsWith("/login");
 
 if (isAdmin) {
+  const dest = next && safePath(next) ? next : "/admin";
   // A cached Better Auth session can outlive a password reset for up to
   // 5 minutes. Never exchange a pre-reset session for a fresh house cookie.
   const cutoff = await readAdminSessionRevokedAt(e.DB);
   if (!isBridgeAdminSessionFresh(session.session?.createdAt, cutoff)) {
-    const retry = next && safePath(next) ? next : "/admin";
-    return Astro.redirect("/login?next=" + encodeURIComponent(retry), 302);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: "/login?next=" + encodeURIComponent(dest),
+        "Set-Cookie": "admin_session=; Path=/; HttpOnly; Secure; Max-Age=0",
+      },
+    });
   }
-  const dest = next && safePath(next) ? next : "/admin";
   const cookie = await createSession(email, e.BETTER_AUTH_SECRET);
   return new Response(null, {
     status: 302,
