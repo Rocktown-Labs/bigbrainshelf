@@ -197,15 +197,19 @@ export async function consumeDownload(
        RETURNING download_count`
     )
     .bind(grant.grantKey, grant.orderId, slug, format, now, DOWNLOAD_LIMIT)
-    .first()) as any;
+    .first()) as { download_count?: number | null } | null;
   if (updated && updated.download_count !== null && updated.download_count !== undefined) {
     return { ok: true, count: Number(updated.download_count), limit: DOWNLOAD_LIMIT };
   }
   const row = (await db
     .prepare("SELECT download_count FROM download_counts WHERE grant_key = ? AND slug = ? AND file_kind = ?")
     .bind(grant.grantKey, slug, format)
-    .first()) as any;
-  return { ok: false, count: Number(row?.download_count || DOWNLOAD_LIMIT), limit: DOWNLOAD_LIMIT };
+    .first()) as { download_count?: number | null } | null;
+  return {
+    ok: false,
+    count: Number(row?.download_count ?? DOWNLOAD_LIMIT),
+    limit: DOWNLOAD_LIMIT,
+  };
 }
 
 export interface DownloadCountRow {

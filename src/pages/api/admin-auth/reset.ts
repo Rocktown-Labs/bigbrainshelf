@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { APIRoute } from "astro";
 import { hashPassword } from "../../../lib/adminpass";
+import type { DBLike } from "../../../lib/orders";
 import {
   ADMIN_RESET_TOKEN_KEY,
   AdminResetUnconfirmedError,
@@ -9,10 +10,12 @@ import {
 
 const RESET_UNCONFIRMED_MESSAGE =
   "Your password reset may have completed, but we could not confirm it. Try signing in with your new password before requesting a new link.";
+const RESET_UNCHANGED_MESSAGE =
+  "We could not reset the password. Your current password is unchanged, so you can try the same link again.";
 
 type SettingsRow = { value?: string | number | null };
 
-async function readSetting(db: any, key: string): Promise<string | null> {
+async function readSetting(db: DBLike, key: string): Promise<string | null> {
   const row = (await db
     .prepare("SELECT value FROM settings WHERE key = ?")
     .bind(key)
@@ -42,13 +45,7 @@ export const POST: APIRoute = async ({ request }) => {
       "admin-auth/reset: token lookup failed:",
       err instanceof Error ? err.message : String(err)
     );
-    return Response.json(
-      {
-        error:
-          "We could not reset the password. Your current password is unchanged, so you can try the same link again.",
-      },
-      { status: 500 }
-    );
+    return Response.json({ error: RESET_UNCHANGED_MESSAGE }, { status: 500 });
   }
   if (!savedValue) {
     return Response.json({ error: "Reset link is invalid or already used." }, { status: 400 });
@@ -84,13 +81,7 @@ export const POST: APIRoute = async ({ request }) => {
       );
     }
     if (unchanged) {
-      return Response.json(
-        {
-          error:
-            "We could not reset the password. Your current password is unchanged, so you can try the same link again.",
-        },
-        { status: 500 }
-      );
+      return Response.json({ error: RESET_UNCHANGED_MESSAGE }, { status: 500 });
     }
     return Response.json({ error: RESET_UNCONFIRMED_MESSAGE }, { status: 500 });
   }

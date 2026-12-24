@@ -282,21 +282,23 @@ const { pageEvent, traksEvent } = Astro.props;
           var id = "";
           var hex = "0123456789abcdef";
           for (var i = 0; i < 32; i++) id += hex[Math.floor(Math.random() * 16)];
-          var SENSITIVE_KEY = /(token|code|state|order|key|session|sig|signature|email|password|secret|auth)/i;
-          var SENSITIVE_PAIR = /([?&#][^=&#\s]*(?:token|code|state|order|key|session|sig|signature|email|password|secret|auth)[^=&#\s]*=)[^&\s)"'#]*/gi;
+          var SENSITIVE_KEYS = "access_token|refresh_token|id_token|token|code|state|order|key|session|sig|signature|email|password|secret|auth";
+          var SENSITIVE_PAIR = new RegExp("([?&#][^=&#\\s]*" + SENSITIVE_KEYS + "[^=&#\\s]*=)[^&\\s)\"'#]*", "gi");
+          var SENSITIVE_BARE = new RegExp("(\\b[\\w-]*(?:" + SENSITIVE_KEYS + ")[\\w-]*\\s*[=:]\\s*)[\"']?[^\\s\"'&,;}]+", "gi");
           function scrub(text) {
-            return String(text || "").replace(SENSITIVE_PAIR, "$1[redacted]");
+            return String(text || "")
+              .replace(SENSITIVE_PAIR, "$1[redacted]")
+              .replace(SENSITIVE_BARE, "$1[redacted]");
           }
-          // Fail closed: start with origin + path only, never raw location.href.
-          var safeUrl = scrub(location.origin + location.pathname);
+          // Fail closed: never send the query string or hash to Sentry,
+          // only the origin and path.
+          var safeUrl = location.origin + location.pathname;
           try {
             var u = new URL(location.href);
-            u.hash = "";
-            Array.prototype.slice.call(u.searchParams.keys()).forEach(function (k) {
-              if (SENSITIVE_KEY.test(k)) u.searchParams.delete(k);
-            });
-            safeUrl = scrub(u.toString());
-          } catch (e) {}
+            safeUrl = scrub(u.origin + u.pathname);
+          } catch (e) {
+            safeUrl = scrub(safeUrl);
+          }
           var event = {
             event_id: id,
             timestamp: Date.now() / 1000,

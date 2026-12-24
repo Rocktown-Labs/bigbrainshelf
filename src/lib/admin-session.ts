@@ -96,7 +96,11 @@ export async function readAdminSessionRevokedAt(db: DBLike | null | undefined): 
     const ts = Number(raw);
     return Number.isFinite(ts) && ts >= 0 ? ts : null;
   } catch (err: any) {
-    console.error("admin-session: revocation lookup failed:", err?.message || err);
+    const message = String(err?.message || err);
+    // Minimal/bootstrap setups may not have the settings table yet; that
+    // means no revocation was ever recorded, not a lookup failure.
+    if (/no such table/i.test(message)) return 0;
+    console.error("admin-session: revocation lookup failed:", message);
     return null;
   }
 }
@@ -110,7 +114,7 @@ export function isBridgeAdminSessionFresh(
   revokedAtMs: number | null
 ): boolean {
   if (revokedAtMs === null || !Number.isFinite(revokedAtMs)) return false;
-  const created = new Date(createdAt as any).getTime();
+  const created = new Date(createdAt as string | number | Date).getTime();
   return Number.isFinite(created) && created >= revokedAtMs;
 }
 
@@ -178,8 +182,13 @@ export async function revokeAdminSessions(
   db: DBLike,
   revokedAtMs: number = Date.now()
 ): Promise<number> {
-  await adminSessionRevocationStatement(db, revokedAtMs).run();
-  await clearAdminBridgeSessions(db);
+  try {
+    await adminSessionRevocationStatement(db, revokedAtMs).run();
+  } finally {
+    // Wipe bridge sessions even when the cutoff write fails, so one broken
+    // store cannot leave stolen Better Auth cookies valid past the reset.
+    await clearAdminBridgeSessions(db);
+  }
   return revokedAtMs;
 }
 

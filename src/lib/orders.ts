@@ -443,7 +443,7 @@ export async function completeOrder(
 
 export async function expireOrderBySession(db: DBLike, sessionId: string): Promise<void> {
   await db
-    .prepare("UPDATE orders SET status = 'expired' WHERE stripe_session_id = ? AND status = 'pending'")
+    .prepare("UPDATE orders SET status = 'expired' WHERE stripe_session_id = ? AND status IN ('pending', 'payment_failed')")
     .bind(sessionId)
     .run();
 }

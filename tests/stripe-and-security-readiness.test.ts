@@ -156,6 +156,17 @@ assert(
     asyncFailedBlock.includes("still payable"),
   "async_payment_failed parks the order as payment_failed without expiring a still-payable checkout"
 );
+const ordersSrc = read("src/lib/orders.ts");
+assert(
+  ordersSrc.includes("status IN ('pending', 'payment_failed')") &&
+    ordersSrc.includes("markOrderPaymentFailedBySession"),
+  "expired checkout sessions close both pending and payment_failed orders"
+);
+const adminSessionSrc = read("src/lib/admin-session.ts");
+assert(
+  /revokeAdminSessions[\s\S]*?try \{[\s\S]*?finally \{/.test(adminSessionSrc),
+  "revokeAdminSessions wipes bridge sessions even when the cutoff write fails"
+);
 
 // ---- 3. Tokenized /order page & Sentry URL sanitization -------------------
 const orderSrc = read("src/pages/order.astro");
@@ -181,13 +192,16 @@ assert(
 );
 assert(
   orderSrc.includes("bbs-order-receipt-query") &&
+    orderSrc.includes('nav.type === "reload"') &&
+    orderSrc.includes("if (!isReload)") &&
     orderSrc.includes("location.replace(location.pathname + saved)"),
-  "/order remembers the tokenized receipt URL across a reload after scrubbing the address bar"
+  "/order restores the tokenized receipt URL only on an actual reload, never on fresh navigation"
 );
 assert(
   orderSrc.includes('order.status === "payment_failed"') &&
-    orderSrc.includes("Your payment did not go through"),
-  "/order tells the buyer when an async payment failed instead of spinning on pending"
+    orderSrc.includes("Your payment did not go through") &&
+    orderSrc.includes("Check payment status"),
+  "/order tells the buyer when an async payment failed and offers a status check"
 );
 assert(
   orderSrc.includes("{complete && <Tracking traksEvent={purchaseTraksEvent} />}"),
@@ -196,14 +210,15 @@ assert(
 
 const trackingSrc = read("src/components/Tracking.astro");
 assert(
-  trackingSrc.includes("SENSITIVE_KEY") &&
+  trackingSrc.includes("SENSITIVE_KEYS") &&
     trackingSrc.includes("SENSITIVE_PAIR") &&
-    trackingSrc.includes('u.hash = ""') &&
-    trackingSrc.includes("var safeUrl = scrub(location.origin + location.pathname)") &&
+    trackingSrc.includes("SENSITIVE_BARE") &&
+    trackingSrc.includes("u.origin + u.pathname") &&
+    trackingSrc.includes("var safeUrl = location.origin + location.pathname") &&
     trackingSrc.includes("scrub(value || \"Unknown error\")") &&
     trackingSrc.includes("scrub(stack)") &&
     trackingSrc.includes("request: { url: safeUrl }"),
-  "Tracking Sentry reporter strips sensitive query parameters, hash and fragments from URL, message and stack before reporting"
+  "Tracking Sentry reporter sends only origin+pathname as URL and scrubs sensitive pairs from message and stack"
 );
 
 // ---- 4. Password-reset session revocation ---------------------------------
@@ -328,6 +343,18 @@ adminRaw.query("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES 
 assert(
   (await readAdminSessionRevokedAt(adminDb)) === null,
   "revocation lookup fails closed on a corrupted non-numeric cutoff"
+);
+const missingTableDb = {
+  prepare() {
+    return {
+      bind() { return this; },
+      async first() { throw new Error("no such table: settings"); },
+    };
+  },
+} as any;
+assert(
+  (await readAdminSessionRevokedAt(missingTableDb)) === 0,
+  "revocation lookup treats a missing settings table as never revoked for bootstrap setups"
 );
 adminRaw.query("UPDATE settings SET value = ? WHERE key = 'admin_session_revoked_at'").run(String(resetAt));
 assert(

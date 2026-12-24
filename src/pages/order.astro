@@ -182,11 +182,13 @@ if (complete && order) {
   <ClientRouter />
   <TransitionHooks />
   {complete && (
-    <script is:inline>
+    <script is:inline data-astro-rerun>
       try {
         if (location.search && window.history && window.history.replaceState) {
           try {
             if (window.sessionStorage) {
+              // Keep the tokenized receipt URL recoverable for a reload of
+              // this tab only; the address bar and history are scrubbed.
               window.sessionStorage.setItem("bbs-order-receipt-query", location.search);
             }
           } catch (e) {}
@@ -196,11 +198,21 @@ if (complete && order) {
     </script>
   )}
   {!token && (
-    <script is:inline>
+    <script is:inline data-astro-rerun>
       try {
-        var saved = window.sessionStorage && window.sessionStorage.getItem("bbs-order-receipt-query");
-        if (saved && saved.charAt(0) === "?" && /[?&]token=/.test(saved) && !location.search) {
-          location.replace(location.pathname + saved);
+        if (!window.__bbsReceiptRestoreChecked) {
+          window.__bbsReceiptRestoreChecked = true;
+          var nav = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+          var isReload = !!nav && nav.type === "reload";
+          var saved = window.sessionStorage && window.sessionStorage.getItem("bbs-order-receipt-query");
+          if (!isReload) {
+            // A fresh navigation to /order must never be redirected into an
+            // earlier buyer's receipt (shared-device / stale-tab safety).
+            if (window.sessionStorage) window.sessionStorage.removeItem("bbs-order-receipt-query");
+          } else if (saved && saved.charAt(0) === "?" && /[?&]token=/.test(saved) && !location.search) {
+            window.sessionStorage.removeItem("bbs-order-receipt-query");
+            location.replace(location.pathname + saved);
+          }
         }
       } catch (e) {}
     </script>
@@ -229,8 +241,11 @@ if (complete && order) {
     {order && order.status === "payment_failed" && (
       <div class="text-center py-16">
         <h1 class="text-2xl font-bold tracking-tight">Your payment did not go through</h1>
-        <p class="text-stone-500 text-sm mt-3">You have not been charged for this order. You can try again from your cart, then reload this page once your bank confirms the payment.</p>
-        <a href="/cart" class="inline-block mt-6 rounded-lg bg-orange-600 text-white text-sm font-semibold px-5 py-2.5 hover:bg-orange-700">Back to cart</a>
+        <p class="text-stone-500 text-sm mt-3">You have not been charged for this order. You can try again from your cart, then check this page once your bank confirms the payment.</p>
+        <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <a href="/cart" class="inline-block rounded-lg bg-orange-600 text-white text-sm font-semibold px-5 py-2.5 hover:bg-orange-700">Back to cart</a>
+          <a href={token ? `/order?token=${encodeURIComponent(token)}` : "/order"} class="inline-block rounded-lg border border-stone-300 text-stone-700 text-sm font-semibold px-5 py-2.5 hover:border-stone-400">Check payment status</a>
+        </div>
       </div>
     )}
 
