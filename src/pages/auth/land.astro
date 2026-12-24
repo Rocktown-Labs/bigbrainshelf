@@ -3,7 +3,11 @@ export const prerender = false;
 import { env } from "cloudflare:workers";
 import { getAuth } from "../../lib/auth";
 import { createSession } from "../../middleware";
-import { adminSessionCookie } from "../../lib/admin-session";
+import {
+  adminSessionCookie,
+  readAdminSessionRevokedAt,
+  isBridgeAdminSessionFresh,
+} from "../../lib/admin-session";
 
 // Post-sign-in landing: check the signed-in user's role and send them
 // to the right spot. Admins land in /admin (with the admin session
@@ -40,6 +44,12 @@ const safePath = (p: string) =>
   p.startsWith("/") && !p.startsWith("//") && !p.startsWith("/login");
 
 if (isAdmin) {
+  // A cached Better Auth session can outlive a password reset for up to
+  // 5 minutes. Never exchange a pre-reset session for a fresh house cookie.
+  const cutoff = await readAdminSessionRevokedAt(e.DB);
+  if (!isBridgeAdminSessionFresh(session.session?.createdAt, cutoff)) {
+    return Astro.redirect("/login", 302);
+  }
   const dest = next && safePath(next) ? next : "/admin";
   const cookie = await createSession(email, e.BETTER_AUTH_SECRET);
   return new Response(null, {

@@ -10,6 +10,16 @@ import {
 const RESET_UNCONFIRMED_MESSAGE =
   "Your password reset may have completed, but we could not confirm it. Try signing in with your new password before requesting a new link.";
 
+type SettingsRow = { value?: string | number | null };
+
+async function readSetting(db: any, key: string): Promise<string | null> {
+  const row = (await db
+    .prepare("SELECT value FROM settings WHERE key = ?")
+    .bind(key)
+    .first()) as SettingsRow | null;
+  return row?.value !== null && row?.value !== undefined ? String(row.value) : null;
+}
+
 // One-time admin password reset. The token lives in the settings table as
 // 'admin_reset_token' with value '<token>:<expiryEpochMs>'. A successful
 // reset stores 'admin_password_hash' and deletes the token.
@@ -24,15 +34,25 @@ export const POST: APIRoute = async ({ request }) => {
     );
   }
 
-  const row: any = await e.DB.prepare(
-    "SELECT value FROM settings WHERE key = ?"
-  )
-    .bind(ADMIN_RESET_TOKEN_KEY)
-    .first();
-  if (!row?.value) {
+  let savedValue: string | null;
+  try {
+    savedValue = await readSetting(e.DB, ADMIN_RESET_TOKEN_KEY);
+  } catch (err) {
+    console.error(
+      "admin-auth/reset: token lookup failed:",
+      err instanceof Error ? err.message : String(err)
+    );
+    return Response.json(
+      {
+        error:
+          "We could not reset the password. Your current password is unchanged, so you can try the same link again.",
+      },
+      { status: 500 }
+    );
+  }
+  if (!savedValue) {
     return Response.json({ error: "Reset link is invalid or already used." }, { status: 400 });
   }
-  const savedValue = String(row.value);
   const [savedToken, expiryStr] = savedValue.split(":");
   if (token !== savedToken || Date.now() > Number(expiryStr || 0)) {
     return Response.json({ error: "Reset link is invalid or expired." }, { status: 400 });
@@ -56,12 +76,7 @@ export const POST: APIRoute = async ({ request }) => {
     // telling the admin their password is unchanged and the link is reusable.
     let unchanged = false;
     try {
-      const check: any = await e.DB.prepare(
-        "SELECT value FROM settings WHERE key = ?"
-      )
-        .bind(ADMIN_RESET_TOKEN_KEY)
-        .first();
-      unchanged = check?.value === savedValue;
+      unchanged = (await readSetting(e.DB, ADMIN_RESET_TOKEN_KEY)) === savedValue;
     } catch (checkErr) {
       console.error(
         "admin-auth/reset: state check after failure failed:",
@@ -82,6 +97,7 @@ export const POST: APIRoute = async ({ request }) => {
 
   if (!applied) {
     // Another request spent the link between our read and the transaction.
+    console.error("admin-auth/reset: reset link was already spent or changed concurrently");
     return Response.json({ error: "Reset link is invalid or already used." }, { status: 400 });
   }
 

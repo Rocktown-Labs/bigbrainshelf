@@ -5,6 +5,7 @@ import {
   createAdminSession,
   verifyAdminSession,
   readAdminSessionRevokedAt,
+  isBridgeAdminSessionFresh,
 } from "./lib/admin-session";
 import { getAuth } from "./lib/auth";
 import { classifyApiRoute, isLocalDevHostname } from "./lib/route-policy";
@@ -73,15 +74,12 @@ const gate = async (context: any, next: any) => {
       if (s?.user?.email && isAdminEmail(s.user.email)) {
         // Only admin sessions pay for the revocation lookup; customer API
         // calls with a Better Auth cookie skip the settings read entirely.
+        // Better Auth's signed cookie cache can keep returning a deleted
+        // session for up to 5 minutes; reject bridge sessions minted before
+        // the last admin password reset (and fail closed on lookup errors).
         const cutoff = await loadRevokedAt();
-        if (cutoff !== null) {
-          // Better Auth's signed cookie cache can keep returning a deleted
-          // session for up to 5 minutes; reject bridge sessions minted
-          // before the last admin password reset.
-          const createdAt = new Date(s.session?.createdAt ?? 0).getTime();
-          if (Number.isFinite(createdAt) && createdAt >= cutoff) {
-            email = s.user.email;
-          }
+        if (isBridgeAdminSessionFresh(s.session?.createdAt, cutoff)) {
+          email = s.user.email;
         }
       }
     } catch {

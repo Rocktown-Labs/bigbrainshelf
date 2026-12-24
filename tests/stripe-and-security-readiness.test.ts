@@ -22,6 +22,7 @@ import {
   createAdminSession,
   verifyAdminSession,
   readAdminSessionRevokedAt,
+  isBridgeAdminSessionFresh,
   revokeAdminSessions,
   commitAdminPasswordReset,
 } from "../src/lib/admin-session";
@@ -147,12 +148,13 @@ assert(
   "webhook treats no_payment_required as paid for fully discounted checkouts"
 );
 const asyncFailedIndex = webhookSrc.indexOf('event.type === "checkout.session.async_payment_failed"');
-const asyncFailedBlock = asyncFailedIndex >= 0 ? webhookSrc.slice(asyncFailedIndex, asyncFailedIndex + 520) : "";
+const asyncFailedBlock = asyncFailedIndex >= 0 ? webhookSrc.slice(asyncFailedIndex, asyncFailedIndex + 900) : "";
 assert(
   asyncFailedIndex >= 0 &&
     !asyncFailedBlock.includes("expireOrderBySession") &&
+    asyncFailedBlock.includes("markOrderPaymentFailedBySession") &&
     asyncFailedBlock.includes("still payable"),
-  "async_payment_failed records the failure without expiring a still-payable checkout"
+  "async_payment_failed parks the order as payment_failed without expiring a still-payable checkout"
 );
 
 // ---- 3. Tokenized /order page & Sentry URL sanitization -------------------
@@ -178,18 +180,30 @@ assert(
   "/order scrubs ?token= BEFORE <Tracking> mounts"
 );
 assert(
+  orderSrc.includes("bbs-order-receipt-query") &&
+    orderSrc.includes("location.replace(location.pathname + saved)"),
+  "/order remembers the tokenized receipt URL across a reload after scrubbing the address bar"
+);
+assert(
+  orderSrc.includes('order.status === "payment_failed"') &&
+    orderSrc.includes("Your payment did not go through"),
+  "/order tells the buyer when an async payment failed instead of spinning on pending"
+);
+assert(
   orderSrc.includes("{complete && <Tracking traksEvent={purchaseTraksEvent} />}"),
   "/order omits <Tracking> on pending and missing states"
 );
 
 const trackingSrc = read("src/components/Tracking.astro");
 assert(
-  trackingSrc.includes('["token", "code", "state", "order", "key"]') &&
-    trackingSrc.includes("var safeUrl = location.origin + location.pathname") &&
+  trackingSrc.includes("SENSITIVE_KEY") &&
+    trackingSrc.includes("SENSITIVE_PAIR") &&
+    trackingSrc.includes('u.hash = ""') &&
+    trackingSrc.includes("var safeUrl = scrub(location.origin + location.pathname)") &&
     trackingSrc.includes("scrub(value || \"Unknown error\")") &&
     trackingSrc.includes("scrub(stack)") &&
     trackingSrc.includes("request: { url: safeUrl }"),
-  "Tracking Sentry reporter strips sensitive query parameters from URL, message and stack before reporting"
+  "Tracking Sentry reporter strips sensitive query parameters, hash and fragments from URL, message and stack before reporting"
 );
 
 // ---- 4. Password-reset session revocation ---------------------------------
@@ -231,7 +245,7 @@ assert(
   "middleware verifies cookie signature before D1 and fails closed on revocation lookup errors"
 );
 assert(
-  middlewareSrc.includes("s.session?.createdAt") && middlewareSrc.includes("createdAt >= cutoff"),
+  middlewareSrc.includes("isBridgeAdminSessionFresh(s.session?.createdAt, cutoff)"),
   "middleware rejects Better Auth bridge admin sessions minted before the last password reset"
 );
 const adminLoginSrc = read("src/pages/api/admin-auth/login.ts");
@@ -241,6 +255,11 @@ assert(
   "admin login and Google owner callback mint sessions with iat via createAdminSession"
 );
 const authLandSrc = read("src/pages/auth/land.astro");
+assert(
+  authLandSrc.includes("readAdminSessionRevokedAt(e.DB)") &&
+    authLandSrc.includes("isBridgeAdminSessionFresh(session.session?.createdAt, cutoff)"),
+  "/auth/land refuses to exchange a pre-reset cached Better Auth session for a fresh house cookie"
+);
 assert(
   adminLoginSrc.includes("adminSessionCookie(session)") &&
     googleCbSrc.includes("adminSessionCookie(session)") &&
@@ -304,6 +323,19 @@ assert(
   (await readAdminSessionRevokedAt(brokenDb)) === null &&
     (await readAdminSessionRevokedAt(null)) === null,
   "revocation lookup returns null on missing database or database failure so middleware can fail closed"
+);
+adminRaw.query("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('admin_session_revoked_at', 'not-a-number', 1)").run();
+assert(
+  (await readAdminSessionRevokedAt(adminDb)) === null,
+  "revocation lookup fails closed on a corrupted non-numeric cutoff"
+);
+adminRaw.query("UPDATE settings SET value = ? WHERE key = 'admin_session_revoked_at'").run(String(resetAt));
+assert(
+  isBridgeAdminSessionFresh(new Date(resetAt - 1).toISOString(), resetAt) === false &&
+    isBridgeAdminSessionFresh(new Date(resetAt).toISOString(), resetAt) === true &&
+    isBridgeAdminSessionFresh(new Date(resetAt + 1).toISOString(), null) === false &&
+    isBridgeAdminSessionFresh(0, resetAt) === false,
+  "bridge admin sessions are only fresh at or after the reset cutoff and never when the cutoff lookup fails"
 );
 assert(
   (await verifyAdminSession(preResetCookie, SECRET, revokedAt, resetAt + 1000)) === null,

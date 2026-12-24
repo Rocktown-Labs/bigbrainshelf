@@ -448,6 +448,17 @@ export async function expireOrderBySession(db: DBLike, sessionId: string): Promi
     .run();
 }
 
+// An async payment attempt failed but the Checkout Session is still open
+// until it expires, so keep the order recoverable in its own state rather
+// than expiring it. A later async_payment_succeeded overwrites the status
+// with 'complete' via completeOrder().
+export async function markOrderPaymentFailedBySession(db: DBLike, sessionId: string): Promise<void> {
+  await db
+    .prepare("UPDATE orders SET status = 'payment_failed' WHERE stripe_session_id = ? AND status = 'pending'")
+    .bind(sessionId)
+    .run();
+}
+
 // ---------------------------------------------------------------------------
 // Email content. Buyer-facing copy: warm and plain, no em dashes anywhere.
 

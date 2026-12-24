@@ -32,12 +32,23 @@ export const POST: APIRoute = async ({ request }) => {
     return Response.json({ error: "Invalid credentials" }, { status: 401 });
   }
 
-  const session = await createAdminSession(email.toLowerCase(), e.BETTER_AUTH_SECRET);
-  const headers = new Headers({ "Content-Type": "application/json" });
-  headers.append("Set-Cookie", adminSessionCookie(session));
-  // Route 2 (2026-10-31): owner sign-ins also carry a better-auth
-  // session so the admin plugin endpoints work from /admin.
-  const bridge = await createBridgeSessionCookie(email, request);
-  if (bridge) headers.append("Set-Cookie", bridge);
-  return new Response(JSON.stringify({ ok: true }), { headers });
+  try {
+    const session = await createAdminSession(email.toLowerCase(), e.BETTER_AUTH_SECRET);
+    const headers = new Headers({ "Content-Type": "application/json" });
+    headers.append("Set-Cookie", adminSessionCookie(session));
+    // Route 2 (2026-10-31): owner sign-ins also carry a better-auth
+    // session so the admin plugin endpoints work from /admin.
+    const bridge = await createBridgeSessionCookie(email, request);
+    if (bridge) headers.append("Set-Cookie", bridge);
+    return new Response(JSON.stringify({ ok: true }), { headers });
+  } catch (err) {
+    console.error(
+      "admin-auth/login: session mint failed:",
+      err instanceof Error ? err.message : String(err)
+    );
+    return Response.json(
+      { error: "Could not start your session. Please try again." },
+      { status: 500 }
+    );
+  }
 };

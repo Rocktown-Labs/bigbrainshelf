@@ -81,8 +81,9 @@ export async function verifyAdminSession(
   }
 }
 
-// Returns null when the lookup itself fails, so callers can fail closed
-// instead of treating a database error as "never revoked".
+// Returns null when the lookup fails or the stored cutoff is corrupted, so
+// callers can fail closed instead of treating bad data as "never revoked".
+// Only an absent or blank row means no revocation has ever been recorded.
 export async function readAdminSessionRevokedAt(db: DBLike | null | undefined): Promise<number | null> {
   if (!db) return null;
   try {
@@ -90,12 +91,27 @@ export async function readAdminSessionRevokedAt(db: DBLike | null | undefined): 
       .prepare("SELECT value FROM settings WHERE key = ?")
       .bind(ADMIN_SESSION_REVOKED_KEY)
       .first()) as { value?: string | number } | null;
-    const ts = Number(row?.value || 0);
-    return Number.isFinite(ts) && ts > 0 ? ts : 0;
+    const raw = row?.value;
+    if (raw === null || raw === undefined || String(raw).trim() === "") return 0;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && ts >= 0 ? ts : null;
   } catch (err: any) {
     console.error("admin-session: revocation lookup failed:", err?.message || err);
     return null;
   }
+}
+
+// A Better Auth bridge session may be accepted only when the revocation
+// lookup succeeded (not null) and the session was created at or after the
+// last admin password reset. Shared by middleware and /auth/land so a
+// stale cached session cannot mint a fresh house cookie.
+export function isBridgeAdminSessionFresh(
+  createdAt: unknown,
+  revokedAtMs: number | null
+): boolean {
+  if (revokedAtMs === null || !Number.isFinite(revokedAtMs)) return false;
+  const created = new Date(createdAt as any).getTime();
+  return Number.isFinite(created) && created >= revokedAtMs;
 }
 
 type DBStatementLike = ReturnType<DBLike["prepare"]>;

@@ -17,6 +17,7 @@ import {
 // /auth/land routes admins into /admin after any sign-in.
 import { isAdminEmail } from "./admins";
 import { revokeAdminSessions } from "./admin-session";
+import { reportErrorToSentry } from "./sentry";
 import {
   ensureAuthUserSchema,
   checkUsernameAvailabilityInDb,
@@ -131,6 +132,15 @@ export function getAuth() {
             await revokeAdminSessions((env as any).DB, Date.now());
           } catch (err: any) {
             console.error("auth: admin session revocation on password reset failed:", err?.message || err);
+            const dsn = (env as any)?.SENTRY_DSN;
+            if (dsn) {
+              try {
+                await reportErrorToSentry(dsn, err, {
+                  path: "auth:onPasswordReset",
+                  method: "POST",
+                });
+              } catch {}
+            }
           }
         }
       },

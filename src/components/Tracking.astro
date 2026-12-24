@@ -282,21 +282,20 @@ const { pageEvent, traksEvent } = Astro.props;
           var id = "";
           var hex = "0123456789abcdef";
           for (var i = 0; i < 32; i++) id += hex[Math.floor(Math.random() * 16)];
-          var SENSITIVE = ["token", "code", "state", "order", "key"];
+          var SENSITIVE_KEY = /(token|code|state|order|key|session|sig|signature|email|password|secret|auth)/i;
+          var SENSITIVE_PAIR = /([?&#][^=&#\s]*(?:token|code|state|order|key|session|sig|signature|email|password|secret|auth)[^=&#\s]*=)[^&\s)"'#]*/gi;
           function scrub(text) {
-            var out = String(text || "");
-            for (var i = 0; i < SENSITIVE.length; i++) {
-              var k = SENSITIVE[i];
-              out = out.replace(new RegExp("([?&]" + k + "=)[^&\\s)\"']*", "gi"), "$1[redacted]");
-            }
-            return out;
+            return String(text || "").replace(SENSITIVE_PAIR, "$1[redacted]");
           }
           // Fail closed: start with origin + path only, never raw location.href.
-          var safeUrl = location.origin + location.pathname;
+          var safeUrl = scrub(location.origin + location.pathname);
           try {
             var u = new URL(location.href);
-            SENSITIVE.forEach(function (k) { u.searchParams.delete(k); });
-            safeUrl = u.toString();
+            u.hash = "";
+            Array.prototype.slice.call(u.searchParams.keys()).forEach(function (k) {
+              if (SENSITIVE_KEY.test(k)) u.searchParams.delete(k);
+            });
+            safeUrl = scrub(u.toString());
           } catch (e) {}
           var event = {
             event_id: id,

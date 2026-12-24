@@ -185,7 +185,22 @@ if (complete && order) {
     <script is:inline>
       try {
         if (location.search && window.history && window.history.replaceState) {
+          try {
+            if (window.sessionStorage) {
+              window.sessionStorage.setItem("bbs-order-receipt-query", location.search);
+            }
+          } catch (e) {}
           window.history.replaceState(window.history.state, "", location.pathname);
+        }
+      } catch (e) {}
+    </script>
+  )}
+  {!token && (
+    <script is:inline>
+      try {
+        var saved = window.sessionStorage && window.sessionStorage.getItem("bbs-order-receipt-query");
+        if (saved && saved.charAt(0) === "?" && /[?&]token=/.test(saved) && !location.search) {
+          location.replace(location.pathname + saved);
         }
       } catch (e) {}
     </script>
@@ -211,7 +226,15 @@ if (complete && order) {
       </div>
     )}
 
-    {order && !pending && !complete && (
+    {order && order.status === "payment_failed" && (
+      <div class="text-center py-16">
+        <h1 class="text-2xl font-bold tracking-tight">Your payment did not go through</h1>
+        <p class="text-stone-500 text-sm mt-3">You have not been charged for this order. You can try again from your cart, then reload this page once your bank confirms the payment.</p>
+        <a href="/cart" class="inline-block mt-6 rounded-lg bg-orange-600 text-white text-sm font-semibold px-5 py-2.5 hover:bg-orange-700">Back to cart</a>
+      </div>
+    )}
+
+    {order && !pending && !complete && order.status !== "payment_failed" && (
       <div class="text-center py-16">
         <h1 class="text-2xl font-bold tracking-tight">This order is not ready</h1>
         <p class="text-stone-500 text-sm mt-3">If you just paid, give it a moment and open the link from your order email. If something looks wrong, reply to that email and we will sort it out.</p>
