@@ -98,18 +98,45 @@ export async function readAdminSessionRevokedAt(db: DBLike | null | undefined): 
   }
 }
 
-export async function revokeAdminSessions(
-  db: DBLike,
-  revokedAtMs: number = Date.now()
-): Promise<number> {
-  await db
-    .prepare(
-      "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) " +
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
-    )
-    .bind(ADMIN_SESSION_REVOKED_KEY, String(revokedAtMs), revokedAtMs)
-    .run();
+type DBStatementLike = ReturnType<DBLike["prepare"]>;
+type DBBoundStatementLike = ReturnType<DBStatementLike["bind"]>;
+export type DBBatchLike = DBLike & {
+  batch(statements: DBBoundStatementLike[]): Promise<Array<{ meta?: { changes?: number } }>>;
+};
 
+const ADMIN_PASSWORD_HASH_KEY = "admin_password_hash";
+export const ADMIN_RESET_TOKEN_KEY = "admin_reset_token";
+
+const SETTINGS_INSERT_PREFIX = "INSERT INTO settings (key, value, updated_at) ";
+const SETTINGS_UPSERT_CONFLICT =
+  "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at";
+const SETTINGS_UPSERT_SQL =
+  `${SETTINGS_INSERT_PREFIX}VALUES (?, ?, ?) ${SETTINGS_UPSERT_CONFLICT}`;
+
+// Thrown only after the reset batch has committed when the fallback
+// confirmation read fails; lets the route avoid claiming the password is
+// unchanged or that the link is still usable.
+export class AdminResetUnconfirmedError extends Error {}
+
+function settingsUpsertStatement(
+  db: DBLike,
+  key: string,
+  value: string,
+  updatedAt: number
+) {
+  return db.prepare(SETTINGS_UPSERT_SQL).bind(key, value, updatedAt);
+}
+
+function adminSessionRevocationStatement(db: DBLike, revokedAtMs: number) {
+  return settingsUpsertStatement(
+    db,
+    ADMIN_SESSION_REVOKED_KEY,
+    String(revokedAtMs),
+    revokedAtMs
+  );
+}
+
+async function clearAdminBridgeSessions(db: DBLike): Promise<void> {
   // Also revoke Better Auth bridge sessions belonging to admin accounts so
   // stolen bridge cookies cannot bypass the password reset.
   try {
@@ -129,6 +156,89 @@ export async function revokeAdminSessions(
       console.error("admin-session: Better Auth admin session cleanup failed:", message);
     }
   }
+}
 
+export async function revokeAdminSessions(
+  db: DBLike,
+  revokedAtMs: number = Date.now()
+): Promise<number> {
+  await adminSessionRevocationStatement(db, revokedAtMs).run();
+  await clearAdminBridgeSessions(db);
   return revokedAtMs;
+}
+
+// Commit the password change, one-time token removal and session-revocation
+// cutoff in one D1 batch, which runs as a single SQLite transaction. Every
+// write is conditional on the exact reset-token value validated by the caller,
+// so a concurrent or replayed submission with the same link matches nothing,
+// returns false, and cannot overwrite the password the first request set. If
+// any write fails, the old password and reset link stay in place so the admin
+// can retry. Bridge-session cleanup is best-effort after the commit; the cutoff
+// already makes middleware reject pre-reset house cookies and bridge sessions.
+export async function commitAdminPasswordReset(
+  db: DBBatchLike,
+  passwordHash: string,
+  expectedResetTokenValue: string,
+  resetAtMs: number = Date.now()
+): Promise<boolean> {
+  // The stored value is "<token>:<expiryEpochMs>", so the guard binds the whole
+  // settings value the route validated, not just the bare token.
+  const tokenGuardUpsert =
+    SETTINGS_INSERT_PREFIX +
+    "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM settings WHERE key = ? AND value = ?) " +
+    SETTINGS_UPSERT_CONFLICT;
+  const batch = [
+    db
+      .prepare(tokenGuardUpsert)
+      .bind(
+        ADMIN_PASSWORD_HASH_KEY,
+        passwordHash,
+        resetAtMs,
+        ADMIN_RESET_TOKEN_KEY,
+        expectedResetTokenValue
+      ),
+    db
+      .prepare(tokenGuardUpsert)
+      .bind(
+        ADMIN_SESSION_REVOKED_KEY,
+        String(resetAtMs),
+        resetAtMs,
+        ADMIN_RESET_TOKEN_KEY,
+        expectedResetTokenValue
+      ),
+    db
+      .prepare("DELETE FROM settings WHERE key = ? AND value = ?")
+      .bind(ADMIN_RESET_TOKEN_KEY, expectedResetTokenValue),
+  ];
+  // Key success to the password-hash write, not the token delete: every
+  // statement carries the same token guard, and the hash write is the outcome
+  // the admin actually cares about.
+  const PASSWORD_RESULT_INDEX = 0;
+  const results = await db.batch(batch);
+  const passwordChanges = results?.[PASSWORD_RESULT_INDEX]?.meta?.changes;
+  let applied: boolean;
+  if (typeof passwordChanges === "number") {
+    applied = passwordChanges > 0;
+  } else {
+    // Some batch adapters omit meta.changes. A PBKDF2 hash carries a fresh
+    // random salt, so the stored hash equals ours only if our write won.
+    let stored: { value?: string } | null;
+    try {
+      stored = (await db
+        .prepare("SELECT value FROM settings WHERE key = ?")
+        .bind(ADMIN_PASSWORD_HASH_KEY)
+        .first()) as { value?: string } | null;
+    } catch (err) {
+      console.error(
+        "admin-session: reset commit verification failed:",
+        err instanceof Error ? err.message : String(err)
+      );
+      throw new AdminResetUnconfirmedError(
+        "admin password reset committed but could not be verified"
+      );
+    }
+    applied = stored?.value === passwordHash;
+  }
+  if (applied) await clearAdminBridgeSessions(db);
+  return applied;
 }

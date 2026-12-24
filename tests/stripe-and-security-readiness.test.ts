@@ -9,7 +9,8 @@
 //     Tracking on complete orders, and Sentry strips sensitive query params.
 //  4. Password resets revoke existing sessions for both Better Auth
 //     (revokeSessionsOnPasswordReset: true) and house admin sessions
-//     (settings['admin_session_revoked_at'] + admin Better Auth sessions).
+//     (settings['admin_session_revoked_at'] + admin Better Auth sessions),
+//     with password, token removal and revocation committed atomically.
 //  5. consumeDownload enforces DOWNLOAD_LIMIT atomically in one conditional
 //     upsert so concurrent requests at count = 4 cannot exceed 5.
 // Run with: bun tests/stripe-and-security-readiness.test.ts
@@ -22,6 +23,7 @@ import {
   verifyAdminSession,
   readAdminSessionRevokedAt,
   revokeAdminSessions,
+  commitAdminPasswordReset,
 } from "../src/lib/admin-session";
 import {
   DOWNLOAD_LIMIT,
@@ -41,26 +43,41 @@ function assert(cond: any, label: string) {
   }
 }
 
-function makeDb(raw: Database) {
+function makeDb(raw: Database, opts: { batchMeta?: boolean } = {}) {
+  const prepare = (sql: string, args: any[] = []) => {
+    const stmt = raw.query(sql);
+    return {
+      bind(...bound: any[]) {
+        return prepare(sql, bound);
+      },
+      async run() {
+        const r = stmt.run(...args) as any;
+        return { meta: { changes: r?.changes ?? 0 } };
+      },
+      async first() {
+        return stmt.get(...args) ?? null;
+      },
+      async all() {
+        return { results: stmt.all(...args) };
+      },
+      __args: args,
+      __stmt: stmt,
+    };
+  };
   return {
     prepare(sql: string) {
-      return {
-        bind(...args: any[]) {
-          const stmt = raw.query(sql);
-          return {
-            async run() {
-              const r = stmt.run(...args) as any;
-              return { meta: { changes: r?.changes ?? 0 } };
-            },
-            async first() {
-              return stmt.get(...args) ?? null;
-            },
-            async all() {
-              return { results: stmt.all(...args) };
-            },
-          };
-        },
-      };
+      return prepare(sql);
+    },
+    async batch(statements: any[]) {
+      const tx = raw.transaction((items: any[]) =>
+        items.map((item) => {
+          const r = item.__stmt.run(...item.__args) as any;
+          return opts.batchMeta === false
+            ? {}
+            : { success: true, meta: { changes: r?.changes ?? 0 } };
+        })
+      );
+      return tx(statements);
     },
   } as any;
 }
@@ -189,8 +206,18 @@ assert(
 
 const resetSrc = read("src/pages/api/admin-auth/reset.ts");
 assert(
-  resetSrc.includes("revokeAdminSessions(e.DB, now)"),
-  "admin password reset revokes existing admin sessions"
+  resetSrc.includes("commitAdminPasswordReset(e.DB, hash, savedValue, now)") &&
+    resetSrc.includes("catch (err)") &&
+    resetSrc.includes("err instanceof Error ? err.message : String(err)") &&
+    resetSrc.includes("Your current password is unchanged") &&
+    resetSrc.includes("{ status: 500 }") &&
+    resetSrc.includes("if (!applied)") &&
+    resetSrc.includes("Reset link is invalid or already used.") &&
+    resetSrc.includes("err instanceof AdminResetUnconfirmedError") &&
+    resetSrc.includes("could not confirm it") &&
+    resetSrc.indexOf("commitAdminPasswordReset(e.DB, hash, savedValue, now)") <
+      resetSrc.indexOf("return Response.json({ ok: true })"),
+  "admin password reset commits atomically against the saved token, catches failure clearly and only reports ok after commit"
 );
 const middlewareSrc = read("src/middleware.ts");
 assert(
@@ -295,6 +322,114 @@ const remainingSessions = adminRaw.query('SELECT id FROM "session"').all() as an
 assert(
   remainingSessions.length === 1 && remainingSessions[0].id === "s_cust_1",
   "revokeAdminSessions clears admin Better Auth sessions without touching customer sessions"
+);
+
+// Password reset settings writes must commit or roll back together.
+const resetRaw = new Database(":memory:");
+resetRaw.exec(`
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
+INSERT INTO settings (key, value, updated_at) VALUES
+  ('admin_password_hash', 'old-hash', 1),
+  ('admin_reset_token', 'tok_reset:9999999999999', 1);
+`);
+const resetDb = makeDb(resetRaw);
+const resetTs = 1_760_000_000_000;
+resetRaw.exec(`
+CREATE TRIGGER fail_admin_revocation BEFORE INSERT ON settings
+WHEN NEW.key = 'admin_session_revoked_at'
+BEGIN
+  SELECT RAISE(ABORT, 'revocation write failed');
+END;
+`);
+const resetTokenValue = "tok_reset:9999999999999";
+let resetFailed = false;
+try {
+  await commitAdminPasswordReset(resetDb, "new-hash", resetTokenValue, resetTs);
+} catch {
+  resetFailed = true;
+}
+const afterFailure = resetRaw.query("SELECT key, value FROM settings ORDER BY key").all() as any[];
+assert(
+  resetFailed &&
+    afterFailure.find((r) => r.key === "admin_password_hash")?.value === "old-hash" &&
+    afterFailure.find((r) => r.key === "admin_reset_token")?.value === resetTokenValue &&
+    !afterFailure.some((r) => r.key === "admin_session_revoked_at"),
+  "reset transaction failure leaves the old password, reset token and sessions untouched"
+);
+resetRaw.exec("DROP TRIGGER fail_admin_revocation;");
+
+// A wrong/stale token must match nothing and leave the row set untouched.
+const wrongTokenApplied = await commitAdminPasswordReset(
+  resetDb,
+  "wrong-token-hash",
+  "tok_other:9999999999999",
+  resetTs
+);
+const afterWrongToken = resetRaw.query("SELECT key, value FROM settings ORDER BY key").all() as any[];
+assert(
+  wrongTokenApplied === false &&
+    afterWrongToken.find((r) => r.key === "admin_password_hash")?.value === "old-hash" &&
+    afterWrongToken.find((r) => r.key === "admin_reset_token")?.value === resetTokenValue &&
+    !afterWrongToken.some((r) => r.key === "admin_session_revoked_at"),
+  "reset commit with a token that no longer matches writes nothing"
+);
+
+const firstApplied = await commitAdminPasswordReset(resetDb, "new-hash", resetTokenValue, resetTs);
+const afterSuccess = resetRaw.query("SELECT key, value FROM settings ORDER BY key").all() as any[];
+assert(
+  firstApplied === true &&
+    afterSuccess.find((r) => r.key === "admin_password_hash")?.value === "new-hash" &&
+    !afterSuccess.some((r) => r.key === "admin_reset_token") &&
+    afterSuccess.find((r) => r.key === "admin_session_revoked_at")?.value === String(resetTs),
+  "reset transaction commits the new password, token removal and revocation cutoff together"
+);
+
+// Replaying the same link after it was spent must not overwrite the password.
+const replayApplied = await commitAdminPasswordReset(
+  resetDb,
+  "attacker-hash",
+  resetTokenValue,
+  resetTs + 1000
+);
+const afterReplay = resetRaw.query("SELECT key, value FROM settings ORDER BY key").all() as any[];
+assert(
+  replayApplied === false &&
+    afterReplay.find((r) => r.key === "admin_password_hash")?.value === "new-hash" &&
+    afterReplay.find((r) => r.key === "admin_session_revoked_at")?.value === String(resetTs) &&
+    !afterReplay.some((r) => r.key === "admin_reset_token"),
+  "replayed reset link cannot overwrite the password or bump the revocation cutoff"
+);
+
+// Adapters that omit meta.changes verify the stored hash instead of falsely
+// reporting a committed reset as unused.
+const noMetaRaw = new Database(":memory:");
+noMetaRaw.exec(`
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
+INSERT INTO settings (key, value, updated_at) VALUES
+  ('admin_password_hash', 'old-hash', 1),
+  ('admin_reset_token', 'tok_nometa:9999999999999', 1);
+`);
+const noMetaDb = makeDb(noMetaRaw, { batchMeta: false });
+const noMetaFirst = await commitAdminPasswordReset(
+  noMetaDb,
+  "nomethash",
+  "tok_nometa:9999999999999",
+  resetTs
+);
+const noMetaFirstRow = noMetaRaw.query("SELECT value FROM settings WHERE key = 'admin_password_hash'").get() as any;
+const noMetaReplay = await commitAdminPasswordReset(
+  noMetaDb,
+  "nomethash-replay",
+  "tok_nometa:9999999999999",
+  resetTs + 1000
+);
+const noMetaReplayRow = noMetaRaw.query("SELECT value FROM settings WHERE key = 'admin_password_hash'").get() as any;
+assert(
+  noMetaFirst === true &&
+    noMetaFirstRow?.value === "nomethash" &&
+    noMetaReplay === false &&
+    noMetaReplayRow?.value === "nomethash",
+  "reset commit falls back to the stored hash when batch metadata omits changes"
 );
 
 // ---- 5. Atomic download budget concurrency --------------------------------
