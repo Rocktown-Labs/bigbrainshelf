@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import type { APIRoute } from "astro";
 import { verifyPassword } from "../../../lib/adminpass";
 import { isAdminEmail } from "../../../lib/admins";
-import { createAdminSession, ADMIN_SESSION_MAX_AGE } from "../../../lib/admin-session";
+import { createAdminSession, adminSessionCookie } from "../../../lib/admin-session";
 import { createBridgeSessionCookie } from "../../../lib/auth";
 
 export const POST: APIRoute = async ({ request }) => {
@@ -34,7 +34,7 @@ export const POST: APIRoute = async ({ request }) => {
 
   const session = await createAdminSession(email.toLowerCase(), e.BETTER_AUTH_SECRET);
   const headers = new Headers({ "Content-Type": "application/json" });
-  headers.append("Set-Cookie", `admin_session=${session}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${ADMIN_SESSION_MAX_AGE}`);
+  headers.append("Set-Cookie", adminSessionCookie(session));
   // Route 2 (2026-10-31): owner sign-ins also carry a better-auth
   // session so the admin plugin endpoints work from /admin.
   const bridge = await createBridgeSessionCookie(email, request);

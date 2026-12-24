@@ -1,8 +1,9 @@
 // Stripe + security readiness pins:
 //  1. Stripe SDK v23 club downgrade reads current_period_end from
 //     subscription.items.data[*] (with legacy root and cancel_at fallbacks).
-//  2. Stripe webhook handles async_payment_succeeded (fulfillment) and
-//     async_payment_failed (pending order expiration).
+//  2. Stripe webhook handles async_payment_succeeded (fulfillment),
+//     async_payment_failed (recorded without expiring the still-payable
+//     session) and no_payment_required checkouts.
 //  3. Tokenized /order receipt sets privacy headers, omits Tracking on
 //     pending/missing states, scrubs ?token= via history.replaceState before
 //     Tracking on complete orders, and Sentry strips sensitive query params.
@@ -89,8 +90,16 @@ assert(
   "legacy subscription falls back to root current_period_end"
 );
 assert(
-  subscriptionPeriodEnd({ id: "sub_cancel_at", cancel_at: 1795000000 }) === 1795000000,
-  "falls back to cancel_at when item and root period end are absent"
+  subscriptionPeriodEnd({ id: "sub_cancel_at_only", cancel_at: 1795000000 }) === 0,
+  "bare cancel_at is not used as period end unless cancel_at_period_end is set"
+);
+assert(
+  subscriptionPeriodEnd({
+    id: "sub_cancel_at_period_end",
+    cancel_at: 1795000000,
+    cancel_at_period_end: true,
+  }) === 1795000000,
+  "falls back to cancel_at when cancel_at_period_end is true and item/root period end are absent"
 );
 assert(subscriptionPeriodEnd(null) === 0 && subscriptionPeriodEnd({}) === 0, "empty subscription returns 0");
 
@@ -116,6 +125,18 @@ assert(
     webhookSrc.indexOf("await processCheckoutCompleted"),
   "async_payment_succeeded routes into checkout fulfillment"
 );
+assert(
+  webhookSrc.includes('s.payment_status === "no_payment_required"'),
+  "webhook treats no_payment_required as paid for fully discounted checkouts"
+);
+const asyncFailedIndex = webhookSrc.indexOf('event.type === "checkout.session.async_payment_failed"');
+const asyncFailedBlock = asyncFailedIndex >= 0 ? webhookSrc.slice(asyncFailedIndex, asyncFailedIndex + 520) : "";
+assert(
+  asyncFailedIndex >= 0 &&
+    !asyncFailedBlock.includes("expireOrderBySession") &&
+    asyncFailedBlock.includes("still payable"),
+  "async_payment_failed records the failure without expiring a still-payable checkout"
+);
 
 // ---- 3. Tokenized /order page & Sentry URL sanitization -------------------
 const orderSrc = read("src/pages/order.astro");
@@ -132,8 +153,8 @@ assert(
   "/order sets Referrer-Policy: no-referrer"
 );
 assert(
-  orderSrc.includes("window.history.replaceState(null, \"\", location.pathname)"),
-  "/order strips query string via history.replaceState on complete"
+  orderSrc.includes('window.history.replaceState(window.history.state, "", location.pathname)'),
+  "/order strips query string via history.replaceState on complete and preserves router state"
 );
 assert(
   orderSrc.indexOf("window.history.replaceState") < orderSrc.indexOf("<Tracking"),
@@ -146,9 +167,12 @@ assert(
 
 const trackingSrc = read("src/components/Tracking.astro");
 assert(
-  trackingSrc.includes('["token", "code", "state"]') &&
+  trackingSrc.includes('["token", "code", "state", "order", "key"]') &&
+    trackingSrc.includes("var safeUrl = location.origin + location.pathname") &&
+    trackingSrc.includes("scrub(value || \"Unknown error\")") &&
+    trackingSrc.includes("scrub(stack)") &&
     trackingSrc.includes("request: { url: safeUrl }"),
-  "Tracking Sentry reporter strips sensitive query parameters before reporting"
+  "Tracking Sentry reporter strips sensitive query parameters from URL, message and stack before reporting"
 );
 
 // ---- 4. Password-reset session revocation ---------------------------------
@@ -156,6 +180,11 @@ const authSrc = read("src/lib/auth.ts");
 assert(
   authSrc.includes("revokeSessionsOnPasswordReset: true"),
   "Better Auth enables revokeSessionsOnPasswordReset"
+);
+assert(
+  authSrc.includes("onPasswordReset:") &&
+    authSrc.includes("revokeAdminSessions((env as any).DB, Date.now())"),
+  "Better Auth password reset also revokes house admin sessions for admin emails"
 );
 
 const resetSrc = read("src/pages/api/admin-auth/reset.ts");
@@ -169,11 +198,30 @@ assert(
     middlewareSrc.includes("verifyAdminSession"),
   "middleware checks admin session revocation timestamp"
 );
+assert(
+  middlewareSrc.includes("await verifyAdminSession(sessionCookie, secret)") &&
+    middlewareSrc.includes("cutoff === null ? null"),
+  "middleware verifies cookie signature before D1 and fails closed on revocation lookup errors"
+);
+assert(
+  middlewareSrc.includes("s.session?.createdAt") && middlewareSrc.includes("createdAt >= cutoff"),
+  "middleware rejects Better Auth bridge admin sessions minted before the last password reset"
+);
 const adminLoginSrc = read("src/pages/api/admin-auth/login.ts");
 const googleCbSrc = read("src/pages/api/auth/callback/google.ts");
 assert(
   adminLoginSrc.includes("createAdminSession(") && googleCbSrc.includes("createAdminSession("),
   "admin login and Google owner callback mint sessions with iat via createAdminSession"
+);
+const authLandSrc = read("src/pages/auth/land.astro");
+assert(
+  adminLoginSrc.includes("adminSessionCookie(session)") &&
+    googleCbSrc.includes("adminSessionCookie(session)") &&
+    authLandSrc.includes("adminSessionCookie(cookie)") &&
+    !adminLoginSrc.includes("SameSite=Lax") &&
+    !googleCbSrc.includes("SameSite=Lax") &&
+    !authLandSrc.includes("SameSite=Lax"),
+  "admin login, Google owner callback and /auth/land share the adminSessionCookie helper"
 );
 
 const adminRaw = new Database(":memory:");
@@ -219,17 +267,28 @@ const resetAt = t0 + 5_000;
 await revokeAdminSessions(adminDb, resetAt);
 const storedRevokedAt = await readAdminSessionRevokedAt(adminDb);
 assert(storedRevokedAt === resetAt, "revokeAdminSessions stores revocation timestamp in settings");
+const revokedAt = storedRevokedAt ?? 0;
+const brokenDb = {
+  prepare() {
+    throw new Error("D1 unavailable");
+  },
+} as any;
 assert(
-  (await verifyAdminSession(preResetCookie, SECRET, storedRevokedAt, resetAt + 1000)) === null,
+  (await readAdminSessionRevokedAt(brokenDb)) === null &&
+    (await readAdminSessionRevokedAt(null)) === null,
+  "revocation lookup returns null on missing database or database failure so middleware can fail closed"
+);
+assert(
+  (await verifyAdminSession(preResetCookie, SECRET, revokedAt, resetAt + 1000)) === null,
   "pre-reset admin cookie is rejected after password reset"
 );
 assert(
-  (await verifyAdminSession(legacyCookie, SECRET, storedRevokedAt, resetAt + 1000)) === null,
+  (await verifyAdminSession(legacyCookie, SECRET, revokedAt, resetAt + 1000)) === null,
   "legacy admin cookie without iat is rejected after password reset"
 );
 const postResetCookie = await createAdminSession("cg@rocktownlabs.com", SECRET, resetAt + 100);
 assert(
-  (await verifyAdminSession(postResetCookie, SECRET, storedRevokedAt, resetAt + 1000)) === "cg@rocktownlabs.com",
+  (await verifyAdminSession(postResetCookie, SECRET, revokedAt, resetAt + 1000)) === "cg@rocktownlabs.com",
   "post-reset admin cookie is accepted"
 );
 const remainingSessions = adminRaw.query('SELECT id FROM "session"').all() as any[];

@@ -282,10 +282,20 @@ const { pageEvent, traksEvent } = Astro.props;
           var id = "";
           var hex = "0123456789abcdef";
           for (var i = 0; i < 32; i++) id += hex[Math.floor(Math.random() * 16)];
-          var safeUrl = location.href;
+          var SENSITIVE = ["token", "code", "state", "order", "key"];
+          function scrub(text) {
+            var out = String(text || "");
+            for (var i = 0; i < SENSITIVE.length; i++) {
+              var k = SENSITIVE[i];
+              out = out.replace(new RegExp("([?&]" + k + "=)[^&\\s)\"']*", "gi"), "$1[redacted]");
+            }
+            return out;
+          }
+          // Fail closed: start with origin + path only, never raw location.href.
+          var safeUrl = location.origin + location.pathname;
           try {
             var u = new URL(location.href);
-            ["token", "code", "state"].forEach(function (k) { u.searchParams.delete(k); });
+            SENSITIVE.forEach(function (k) { u.searchParams.delete(k); });
             safeUrl = u.toString();
           } catch (e) {}
           var event = {
@@ -293,9 +303,9 @@ const { pageEvent, traksEvent } = Astro.props;
             timestamp: Date.now() / 1000,
             platform: "javascript",
             level: "error",
-            exception: { values: [{ type: type || "Error", value: String(value || "Unknown error").slice(0, 500) }] },
+            exception: { values: [{ type: type || "Error", value: scrub(value || "Unknown error").slice(0, 500) }] },
             request: { url: safeUrl },
-            extra: { stack: stack ? String(stack).slice(0, 4000) : undefined },
+            extra: { stack: stack ? scrub(stack).slice(0, 4000) : undefined },
           };
           var payload = JSON.stringify(event);
           var body =

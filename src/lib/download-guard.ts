@@ -198,7 +198,7 @@ export async function consumeDownload(
     )
     .bind(grant.grantKey, grant.orderId, slug, format, now, DOWNLOAD_LIMIT)
     .first()) as any;
-  if (updated && updated.download_count != null) {
+  if (updated && updated.download_count !== null && updated.download_count !== undefined) {
     return { ok: true, count: Number(updated.download_count), limit: DOWNLOAD_LIMIT };
   }
   const row = (await db

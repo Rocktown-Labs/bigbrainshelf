@@ -185,7 +185,7 @@ if (complete && order) {
     <script is:inline>
       try {
         if (location.search && window.history && window.history.replaceState) {
-          window.history.replaceState(null, "", location.pathname);
+          window.history.replaceState(window.history.state, "", location.pathname);
         }
       } catch (e) {}
     </script>

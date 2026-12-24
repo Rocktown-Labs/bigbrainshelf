@@ -49,19 +49,40 @@ const gate = async (context: any, next: any) => {
   }
 
   const sessionCookie = getCookie(context.request, "admin_session");
+  const onAuthSurface = pathname.startsWith("/admin") || pathname.startsWith("/api/");
   let email: string | null = null;
+  let revokedAtPromise: Promise<number | null> | null = null;
+  const loadRevokedAt = () => (revokedAtPromise ??= readAdminSessionRevokedAt(e?.DB));
+
   if (sessionCookie) {
-    const revokedAt = await readAdminSessionRevokedAt(e?.DB);
-    email = await verifyAdminSession(sessionCookie, secret, revokedAt);
+    // Verify signature and expiry before reading D1, so forged or stale
+    // cookies cannot trigger a settings lookup on every request.
+    const candidate = await verifyAdminSession(sessionCookie, secret);
+    if (candidate) {
+      const cutoff = await loadRevokedAt();
+      // A failed revocation lookup (null) fails closed.
+      email = cutoff === null ? null : await verifyAdminSession(sessionCookie, secret, cutoff);
+    }
   }
 
   // Unified auth bridge: if no legacy admin_session cookie is present on an
   // admin route, also accept a valid better-auth session for an admin email.
-  if (!email && (pathname.startsWith("/admin") || pathname.startsWith("/api/")) && hasSessionCookie(context.request.headers.get("Cookie"))) {
+  if (!email && onAuthSurface && hasSessionCookie(context.request.headers.get("Cookie"))) {
     try {
       const s = await getAuth().api.getSession({ headers: context.request.headers });
       if (s?.user?.email && isAdminEmail(s.user.email)) {
-        email = s.user.email;
+        // Only admin sessions pay for the revocation lookup; customer API
+        // calls with a Better Auth cookie skip the settings read entirely.
+        const cutoff = await loadRevokedAt();
+        if (cutoff !== null) {
+          // Better Auth's signed cookie cache can keep returning a deleted
+          // session for up to 5 minutes; reject bridge sessions minted
+          // before the last admin password reset.
+          const createdAt = new Date(s.session?.createdAt ?? 0).getTime();
+          if (Number.isFinite(createdAt) && createdAt >= cutoff) {
+            email = s.user.email;
+          }
+        }
       }
     } catch {
       // Fall through to standard admin check

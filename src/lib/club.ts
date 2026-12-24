@@ -759,8 +759,13 @@ export function subscriptionPeriodEnd(subscription: any): number {
   }
   const direct = Number(subscription.current_period_end || 0);
   if (Number.isFinite(direct) && direct > 0) return direct;
-  const cancelAt = Number(subscription.cancel_at || 0);
-  if (Number.isFinite(cancelAt) && cancelAt > 0) return cancelAt;
+  // cancel_at is only a reliable period-end fallback when the subscription
+  // is actually set to cancel at period end; otherwise it can be a much
+  // later scheduled cancellation date.
+  if (subscription.cancel_at_period_end === true) {
+    const cancelAt = Number(subscription.cancel_at || 0);
+    if (Number.isFinite(cancelAt) && cancelAt > 0) return cancelAt;
+  }
   return 0;
 }
 

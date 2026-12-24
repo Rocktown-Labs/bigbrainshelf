@@ -15,6 +15,10 @@ import type { DBLike } from "./orders";
 export const ADMIN_SESSION_MAX_AGE = 7 * 24 * 3600;
 export const ADMIN_SESSION_REVOKED_KEY = "admin_session_revoked_at";
 
+export function adminSessionCookie(session: string): string {
+  return `admin_session=${session}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${ADMIN_SESSION_MAX_AGE}`;
+}
+
 async function sign(data: string, secret: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
@@ -77,17 +81,20 @@ export async function verifyAdminSession(
   }
 }
 
-export async function readAdminSessionRevokedAt(db: DBLike | null | undefined): Promise<number> {
-  if (!db) return 0;
+// Returns null when the lookup itself fails, so callers can fail closed
+// instead of treating a database error as "never revoked".
+export async function readAdminSessionRevokedAt(db: DBLike | null | undefined): Promise<number | null> {
+  if (!db) return null;
   try {
-    const row: any = await db
+    const row = (await db
       .prepare("SELECT value FROM settings WHERE key = ?")
       .bind(ADMIN_SESSION_REVOKED_KEY)
-      .first();
+      .first()) as { value?: string | number } | null;
     const ts = Number(row?.value || 0);
     return Number.isFinite(ts) && ts > 0 ? ts : 0;
-  } catch {
-    return 0;
+  } catch (err: any) {
+    console.error("admin-session: revocation lookup failed:", err?.message || err);
+    return null;
   }
 }
 
@@ -114,8 +121,13 @@ export async function revokeAdminSessions(
       )
       .bind(...ADMIN_EMAILS.map((e) => e.toLowerCase()))
       .run();
-  } catch {
-    /* Better Auth tables may not exist in minimal setups; house revocation still stands */
+  } catch (err: any) {
+    // Better Auth tables may not exist in minimal setups; house revocation
+    // still stands. Log every other failure so a missed wipe stays visible.
+    const message = String(err?.message || err);
+    if (!/no such table/i.test(message)) {
+      console.error("admin-session: Better Auth admin session cleanup failed:", message);
+    }
   }
 
   return revokedAtMs;

@@ -16,6 +16,7 @@ import {
 // with an admin address gets the admin role automatically, and
 // /auth/land routes admins into /admin after any sign-in.
 import { isAdminEmail } from "./admins";
+import { revokeAdminSessions } from "./admin-session";
 import {
   ensureAuthUserSchema,
   checkUsernameAvailabilityInDb,
@@ -122,6 +123,17 @@ export function getAuth() {
       requireEmailVerification: false,
       minPasswordLength: 8,
       revokeSessionsOnPasswordReset: true,
+      // If an admin resets through the customer password flow, also revoke
+      // the separate house admin_session cookies immediately.
+      onPasswordReset: async ({ user }: { user: { email?: string | null } }) => {
+        if (user?.email && isAdminEmail(user.email)) {
+          try {
+            await revokeAdminSessions((env as any).DB, Date.now());
+          } catch (err: any) {
+            console.error("auth: admin session revocation on password reset failed:", err?.message || err);
+          }
+        }
+      },
       // Password resets ride the same outbox as everything else
       // (branded template at render time) and flush immediately:
       // a reset link cannot wait for the quarter-hour tick.

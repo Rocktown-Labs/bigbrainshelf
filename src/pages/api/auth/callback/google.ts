@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import type { APIRoute } from "astro";
 
 import { isAdminEmail } from "../../../../lib/admins";
-import { createAdminSession, ADMIN_SESSION_MAX_AGE } from "../../../../lib/admin-session";
+import { createAdminSession, adminSessionCookie } from "../../../../lib/admin-session";
 
 // Step 2: Google redirects back here with ?code=...&state=...
 // Two flows share this callback path (the URI registered in the Google
@@ -73,7 +73,7 @@ export const GET: APIRoute = async ({ request, url }) => {
   // Response.redirect() returns immutable headers in Workers; build a fresh
   // Response so the session cookie can be attached.
   const headers = new Headers({ Location: `${origin}/admin` });
-  headers.append("Set-Cookie", `admin_session=${session}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${ADMIN_SESSION_MAX_AGE}`);
+  headers.append("Set-Cookie", adminSessionCookie(session));
   // Route 2 (2026-10-31): also mint a better-auth session so the
   // admin plugin endpoints work from /admin for owner sign-ins.
   const { createBridgeSessionCookie } = await import("../../../../lib/auth");

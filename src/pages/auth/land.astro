@@ -3,6 +3,7 @@ export const prerender = false;
 import { env } from "cloudflare:workers";
 import { getAuth } from "../../lib/auth";
 import { createSession } from "../../middleware";
+import { adminSessionCookie } from "../../lib/admin-session";
 
 // Post-sign-in landing: check the signed-in user's role and send them
 // to the right spot. Admins land in /admin (with the admin session
@@ -45,7 +46,7 @@ if (isAdmin) {
     status: 302,
     headers: {
       Location: dest,
-      "Set-Cookie": `admin_session=${cookie}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${7 * 24 * 3600}`,
+      "Set-Cookie": adminSessionCookie(cookie),
     },
   });
 }

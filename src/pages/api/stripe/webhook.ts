@@ -53,7 +53,8 @@ export const POST: APIRoute = async ({ request }) => {
       const s = event.data.object as Stripe.Checkout.Session;
       const isPaid =
         event.type === "checkout.session.async_payment_succeeded" ||
-        s.payment_status === "paid";
+        s.payment_status === "paid" ||
+        s.payment_status === "no_payment_required";
       // Only the account-bound club checkout (metadata club=1) takes
       // the membership-only path. A STORE checkout that happens to
       // run in subscription mode because its cart carried a club
@@ -115,18 +116,19 @@ export const POST: APIRoute = async ({ request }) => {
       } else {
         await markWebhookEventProcessed(e.DB, event.id, `ignored: payment_status=${s.payment_status}`);
       }
-    } else if (
-      event.type === "checkout.session.expired" ||
-      event.type === "checkout.session.async_payment_failed"
-    ) {
+    } else if (event.type === "checkout.session.expired") {
       const s = event.data.object as Stripe.Checkout.Session;
       await expireOrderBySession(e.DB, s.id);
+      await markWebhookEventProcessed(e.DB, event.id, "pending order expired");
+    } else if (event.type === "checkout.session.async_payment_failed") {
+      // The buyer can retry an async payment until the session expires, so
+      // do not expire the pending order here; checkout.session.expired does
+      // that cleanup. A later async_payment_succeeded still fulfills it.
+      const s = event.data.object as Stripe.Checkout.Session;
       await markWebhookEventProcessed(
         e.DB,
         event.id,
-        event.type === "checkout.session.async_payment_failed"
-          ? "pending order expired (async payment failed)"
-          : "pending order expired"
+        `async payment failed (session ${s.id} still payable)`
       );
     } else if (event.type === "customer.subscription.deleted") {
       const sub = event.data.object as Stripe.Subscription;
