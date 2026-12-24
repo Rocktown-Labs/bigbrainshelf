@@ -124,7 +124,8 @@ export const POST: APIRoute = async ({ request }) => {
       // The buyer can retry an async payment until the session expires, so
       // leave the pending order in place (keeping one pending order per cart)
       // and do not expire it; checkout.session.expired cleans it up if the
-      // session dies, and a later async_payment_succeeded still fulfills it.
+      // session dies, and a later async_payment_succeeded for the same
+      // session still fulfills it.
       const s = event.data.object as Stripe.Checkout.Session;
       await markWebhookEventProcessed(
         e.DB,

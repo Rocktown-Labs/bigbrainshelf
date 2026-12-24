@@ -224,17 +224,27 @@ if (Astro.locals.user) {
       document.getElementById("btn-label").textContent = "Signing in...";
       err.classList.add("hidden");
       // 1) Owner sign-in (admin session cookie).
+      var r1 = null;
       try {
-        var r1 = await fetch("/api/admin-auth/login", {
+        r1 = await fetch("/api/admin-auth/login", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: email, password: password }),
         });
-        if (r1.ok) {
-          window.location.href = next && next.startsWith("/") && !next.startsWith("/login") ? next : "/admin";
-          return;
-        }
-      } catch (ex) { /* fall through to customer sign-in */ }
+      } catch (ex) { r1 = null; }
+      if (r1 && r1.ok) {
+        window.location.href = next && next.startsWith("/") && !next.startsWith("/login") ? next : "/admin";
+        return;
+      }
+      if (r1 && r1.status >= 500) {
+        var e1 = await r1.json().catch(function () { return {}; });
+        err.textContent = e1.error || "Sign in failed. Please try again.";
+        err.classList.remove("hidden");
+        btn.disabled = false;
+        document.getElementById("btn-label").textContent = "Sign in";
+        resetCaptcha();
+        return;
+      }
       // 2) Customer sign-in (better-auth email OR username, Turnstile-gated).
       try {
         var headers = { "Content-Type": "application/json" };

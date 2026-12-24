@@ -19,6 +19,10 @@ export function adminSessionCookie(session: string): string {
   return `admin_session=${session}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${ADMIN_SESSION_MAX_AGE}`;
 }
 
+export function clearAdminSessionCookie(): string {
+  return "admin_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0";
+}
+
 async function sign(data: string, secret: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
@@ -258,6 +262,10 @@ export async function commitAdminPasswordReset(
         "admin-session: reset commit verification failed:",
         err instanceof Error ? err.message : String(err)
       );
+      // The batch may already have committed; wipe bridge sessions before
+      // reporting the unconfirmed result so a verification failure cannot
+      // leave Better Auth admin sessions alive past the reset.
+      await clearAdminBridgeSessions(db);
       throw new AdminResetUnconfirmedError(
         "admin password reset committed but could not be verified"
       );

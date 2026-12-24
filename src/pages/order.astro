@@ -184,40 +184,18 @@ if (complete && order) {
   {complete && (
     <script is:inline data-astro-rerun>
       try {
-        if (window.sessionStorage) {
-          window.sessionStorage.removeItem("bbs-order-pending-since");
-          if (location.search) {
-            // Keep the tokenized receipt URL recoverable for a reload of
-            // this tab only; the address bar and history are scrubbed.
-            window.sessionStorage.setItem("bbs-order-receipt-query", location.search);
+        try {
+          if (window.sessionStorage) {
+            window.sessionStorage.removeItem("bbs-order-pending-since");
+            if (location.search) {
+              // Keep the tokenized receipt URL recoverable for a reload of
+              // this tab only; the address bar and history are scrubbed.
+              window.sessionStorage.setItem("bbs-order-receipt-query", location.search);
+            }
           }
-        }
+        } catch (e) {}
         if (location.search && window.history && window.history.replaceState) {
           window.history.replaceState(window.history.state, "", location.pathname);
-        }
-      } catch (e) {}
-    </script>
-  )}
-  {pending && (
-    <script is:inline data-astro-rerun>
-      try {
-        if (window.sessionStorage) {
-          // Stop the 6s meta-refresh loop after two minutes so a failed async
-          // payment cannot spin the receipt (and D1) for hours; the buyer can
-          // still refresh with the status button.
-          var since = Number(window.sessionStorage.getItem("bbs-order-pending-since") || 0);
-          if (!since || Date.now() < since) {
-            since = Date.now();
-            window.sessionStorage.setItem("bbs-order-pending-since", String(since));
-          }
-          if (Date.now() - since > 120000) {
-            var meta = document.querySelector('meta[http-equiv="refresh"]');
-            if (meta && meta.parentNode) meta.parentNode.removeChild(meta);
-            var slow = document.getElementById("order-pending-slow");
-            var live = document.getElementById("order-pending-live");
-            if (slow) slow.hidden = false;
-            if (live) live.hidden = true;
-          }
         }
       } catch (e) {}
     </script>
@@ -228,9 +206,9 @@ if (complete && order) {
         if (!window.__bbsReceiptRestoreChecked) {
           window.__bbsReceiptRestoreChecked = true;
           var nav = window.performance && performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
-          var isReload = !!nav && nav.type === "reload";
+          var canRestore = !!nav && (nav.type === "reload" || nav.type === "back_forward");
           var saved = window.sessionStorage && window.sessionStorage.getItem("bbs-order-receipt-query");
-          if (!isReload) {
+          if (!canRestore) {
             // A fresh navigation to /order must never be redirected into an
             // earlier buyer's receipt (shared-device / stale-tab safety).
             if (window.sessionStorage) window.sessionStorage.removeItem("bbs-order-receipt-query");
@@ -263,6 +241,30 @@ if (complete && order) {
         <p id="order-pending-slow" hidden class="text-stone-500 text-sm mt-3">This is taking longer than usual. If your payment did not go through you have not been charged; check this page again once your bank confirms the payment, or reply to your receipt email.</p>
         <a href={token ? `/order?token=${encodeURIComponent(token)}` : "/order"} class="inline-block mt-6 rounded-lg border border-stone-300 text-stone-700 text-sm font-semibold px-5 py-2.5 hover:border-stone-400">Check payment status</a>
       </div>
+    )}
+    {pending && (
+      <script is:inline data-astro-rerun>
+        try {
+          if (window.sessionStorage) {
+            // Stop the 6s meta-refresh loop after two minutes so a failed
+            // async payment cannot spin the receipt (and D1) for hours; the
+            // buyer can still refresh with the status button.
+            var since = Number(window.sessionStorage.getItem("bbs-order-pending-since") || 0);
+            if (!since || Date.now() < since) {
+              since = Date.now();
+              window.sessionStorage.setItem("bbs-order-pending-since", String(since));
+            }
+            if (Date.now() - since > 120000) {
+              var meta = document.querySelector('meta[http-equiv="refresh"]');
+              if (meta && meta.parentNode) meta.parentNode.removeChild(meta);
+              var slow = document.getElementById("order-pending-slow");
+              var live = document.getElementById("order-pending-live");
+              if (slow) slow.hidden = false;
+              if (live) live.hidden = true;
+            }
+          }
+        } catch (e) {}
+      </script>
     )}
 
     {order && !pending && !complete && (

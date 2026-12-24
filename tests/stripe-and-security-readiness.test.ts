@@ -186,10 +186,10 @@ assert(
 );
 assert(
   orderSrc.includes("bbs-order-receipt-query") &&
-    orderSrc.includes('nav.type === "reload"') &&
-    orderSrc.includes("if (!isReload)") &&
+    orderSrc.includes('nav.type === "reload" || nav.type === "back_forward"') &&
+    orderSrc.includes("if (!canRestore)") &&
     orderSrc.includes("location.replace(location.pathname + saved)"),
-  "/order restores the tokenized receipt URL only on an actual reload, never on fresh navigation"
+  "/order restores the tokenized receipt URL only on a reload or history revisit, never on fresh navigation"
 );
 assert(
   orderSrc.includes("bbs-order-pending-since") &&

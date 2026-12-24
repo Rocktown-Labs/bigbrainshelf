@@ -5,6 +5,7 @@ import { getAuth } from "../../lib/auth";
 import { createSession } from "../../middleware";
 import {
   adminSessionCookie,
+  clearAdminSessionCookie,
   readAdminSessionRevokedAt,
   isBridgeAdminSessionFresh,
 } from "../../lib/admin-session";
@@ -53,7 +54,7 @@ if (isAdmin) {
       status: 302,
       headers: {
         Location: "/login?next=" + encodeURIComponent(dest),
-        "Set-Cookie": "admin_session=; Path=/; HttpOnly; Secure; Max-Age=0",
+        "Set-Cookie": clearAdminSessionCookie(),
       },
     });
   }

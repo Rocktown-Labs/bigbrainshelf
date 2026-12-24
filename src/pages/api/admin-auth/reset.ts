@@ -55,10 +55,10 @@ export const POST: APIRoute = async ({ request }) => {
     return Response.json({ error: "Reset link is invalid or expired." }, { status: 400 });
   }
 
-  const hash = await hashPassword(password);
   const now = Date.now();
   let applied: boolean;
   try {
+    const hash = await hashPassword(password);
     applied = await commitAdminPasswordReset(e.DB, hash, savedValue, now);
   } catch (err) {
     console.error(
