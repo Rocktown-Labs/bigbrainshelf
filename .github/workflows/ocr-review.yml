@@ -47,6 +47,11 @@ jobs:
     name: Review
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The action already sets this on its own steps. Keep it at job level too so
+    # the CLI never launches its background npm self-update, which replaced the
+    # global binary mid-run and caused ENOENT failures on ubuntu-latest.
+    env:
+      OCR_NO_UPDATE: '1'
     # Fork PRs under `pull_request` never receive repository secrets, so skip
     # them instead of failing at authentication. The comment path resolves the
     # head repo below, because an `issue_comment` run executes in the base
@@ -84,14 +89,19 @@ jobs:
         # pull_request runs are already fork-filtered at job level; comment
         # runs need the head repo resolved above before spending any quota.
         if: github.event_name == 'pull_request' || steps.pr.outputs.head_repo == github.repository
-        uses: alibaba/open-code-review@375f64cd6f67a48a135da83cfcf59c52669a09cb # v1.13.3
+        uses: alibaba/open-code-review@a4057fb8d401866eeb54b7317802fcff27d78b5c # v1.15.1
         with:
           llm_url: https://api.cloudflare.com/client/v4/accounts/${{ vars.CLOUDFLARE_ACCOUNT_ID }}/ai/v1
           llm_auth_token: ${{ secrets.CLOUDFLARE_WORKERS_AI_TOKEN }}
-          llm_model: ${{ vars.OCR_LLM_MODEL || '@cf/moonshotai/kimi-k2.7-code' }}
+          # @cf/moonshotai/kimi-k2.7-code was retired on 2026-11-20 and now
+          # returns HTTP 410 Gone. DeepSeek V4.1 Flash 1214 is Cloudflare's
+          # live frontier successor for coding-agent and tool-calling work.
+          # Cap reasoning at low so reviews stay within the time/token budget.
+          llm_model: ${{ vars.OCR_LLM_MODEL || '@cf/deepseek-ai/deepseek-v4.1-flash-1214' }}
           llm_use_anthropic: 'false'
           llm_protocol: openai
-          ocr_version: '1.13.3'
+          llm_reasoning_effort: low
+          ocr_version: '1.15.1'
 
           # Review behaviour. Effort drives how many rounds a file gets;
           # max_tokens_budget is a hard cap on input+output tokens per run.
