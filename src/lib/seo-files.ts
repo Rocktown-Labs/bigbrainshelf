@@ -2,9 +2,9 @@
 //
 // Pure builders so the routes stay one-liners and the tests can run
 // them without D1. Only public storefront URLs belong here: the
-// sitemap lists the static store pages plus every complete book
-// (and its listening page when it has a cover and an audiobook), by
-// PUBLIC slug, never the internal one. Admin, account, API, cart,
+// sitemap lists the static store pages, every complete book, and
+// every listening page on the /audiobooks shelf (audio-published
+// whatever the book status), by PUBLIC slug, never the internal one. Admin, account, API, cart,
 // checkout, login and reader routes stay out of every file.
 
 import { publicSlugFor } from "./public-slugs";
@@ -15,6 +15,7 @@ import {
   CLUB_ANNUAL_PRICE_CENTS,
   CLUB_PRICE_CENTS,
   GIFT_SET_PRICE_CENTS,
+  resolveClubCartLine,
   STANDARD_DIGITAL_PRICE_CENTS,
   STANDARD_PRINT_PRICE_CENTS,
 } from "./offers";
@@ -24,8 +25,6 @@ export interface SitemapBook {
   public_slug?: string | null;
   title?: string | null;
   description?: string | null;
-  cover_key?: string | null;
-  has_audiobook?: boolean | number | null;
   published_at?: string | number | null;
 }
 
@@ -78,10 +77,6 @@ function absolute(path: string): string {
   return new URL(path, SITE_ORIGIN).href;
 }
 
-function hasListeningPage(book: SitemapBook): boolean {
-  return Boolean(book.cover_key) && Boolean(book.has_audiobook);
-}
-
 function lastmodFor(book: SitemapBook): string | null {
   const raw = book.published_at;
   if (raw === null || raw === undefined || raw === "") return null;
@@ -101,7 +96,20 @@ export function buildRobotsTxt(): string {
   ].join("\n");
 }
 
-export function buildSitemapXml(books: readonly SitemapBook[]): string {
+/** Public slug for URLs, or "" when a row has no usable slug. */
+function urlSlug(book: SitemapBook): string {
+  return encodeURIComponent(publicSlugFor(book));
+}
+
+/**
+ * @param books complete books (the storefront catalog).
+ * @param listening books on the /audiobooks shelf: cover, audiobook
+ *   and at least one chapter in R2 (see lib/listening-shelf.ts).
+ */
+export function buildSitemapXml(
+  books: readonly SitemapBook[],
+  listening: readonly SitemapBook[] = [],
+): string {
   const entries: { loc: string; lastmod: string | null }[] = STATIC_PUBLIC_PATHS.map((p) => ({
     loc: absolute(p),
     lastmod: null,
@@ -114,11 +122,12 @@ export function buildSitemapXml(books: readonly SitemapBook[]): string {
     entries.push({ loc, lastmod });
   };
   for (const book of books) {
-    const slug = encodeURIComponent(publicSlugFor(book));
-    if (!slug) continue;
-    const lastmod = lastmodFor(book);
-    add(`/books/${slug}`, lastmod);
-    if (hasListeningPage(book)) add(`/audiobooks/${slug}`, lastmod);
+    const slug = urlSlug(book);
+    if (slug) add(`/books/${slug}`, lastmodFor(book));
+  }
+  for (const book of listening) {
+    const slug = urlSlug(book);
+    if (slug) add(`/audiobooks/${slug}`, lastmodFor(book));
   }
   const body = entries
     .map(
@@ -136,17 +145,35 @@ function linkText(value: string): string {
   return value.replace(/[\[\]\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-export function buildLlmsTxt(books: readonly SitemapBook[]): string {
-  const bookLines = books
+/** A short one-line summary: the first sentence, capped at ~200 chars. */
+function oneLine(value: string | null | undefined): string {
+  const t = linkText(String(value || ""));
+  if (!t) return "";
+  const first = t.match(/^.*?[.!?](\s|$)/)?.[0]?.trim() || t;
+  if (first.length <= 200) return first;
+  const cut = first.slice(0, 197);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), 120)).trim()}...`;
+}
+
+function linkLines(books: readonly SitemapBook[], base: string): string {
+  return books
+    .filter((book) => urlSlug(book))
     .map((book) => {
       const title = linkText(String(book.title || publicSlugFor(book)));
-      const line = `- [${title}](${absolute(`/books/${encodeURIComponent(publicSlugFor(book))}`)})`;
-      const extra = hasListeningPage(book)
-        ? ` (audiobook: ${absolute(`/audiobooks/${encodeURIComponent(publicSlugFor(book))}`)})`
-        : "";
-      return line + extra;
+      const summary = oneLine(book.description);
+      return `- [${title}](${absolute(`${base}/${urlSlug(book)}`)})${summary ? `: ${summary}` : ""}`;
     })
     .join("\n");
+}
+
+export function buildLlmsTxt(
+  books: readonly SitemapBook[],
+  listening: readonly SitemapBook[] = [],
+): string {
+  const bookClub = resolveClubCartLine("book-club", "quarterly");
+  const audioClub = resolveClubCartLine("audio-club", "monthly");
+  const bookLines = linkLines(books, "/books");
+  const listeningLines = linkLines(listening, "/audiobooks");
   return `# Big Brain Shelf
 
 > Picture, coloring, and audio books on tech, money, and courage, told so kids can get it. For curious kids ages 4 to 8 and the grown-ups reading along.
@@ -155,12 +182,12 @@ Every book comes as a digital bundle (${usd(STANDARD_DIGITAL_PRICE_CENTS)}), a f
 
 ## Books
 
-${bookLines || "- [The shelf](" + absolute("/") + ")"}
-
+${bookLines || `- [The shelf](${absolute("/")})`}
+${listeningLines ? `\n## Audiobooks\n\n${listeningLines}\n` : ""}
 ## Clubs
 
-- [The Book Club](${absolute("/clubs/book-club")}): ${usd(CLUB_PRICE_CENTS)} every 3 months or ${usd(CLUB_ANNUAL_PRICE_CENTS)} a year, shipping included. A gift set plus a second printed book every 3 months, and every book digitally while a member.
-- [The Audio Club](${absolute("/clubs/audio-club")}): ${usd(AUDIO_CLUB_PRICE_CENTS)} a month or ${usd(AUDIO_CLUB_ANNUAL_PRICE_CENTS)} a year to listen to every audiobook on the shelf.
+- [The Book Club](${absolute("/clubs/book-club")}): ${usd(CLUB_PRICE_CENTS)} every 3 months or ${usd(CLUB_ANNUAL_PRICE_CENTS)} a year. ${bookClub?.productDescription ?? ""}
+- [The Audio Club](${absolute("/clubs/audio-club")}): ${usd(AUDIO_CLUB_PRICE_CENTS)} a month or ${usd(AUDIO_CLUB_ANNUAL_PRICE_CENTS)} a year. ${audioClub?.productDescription ?? ""}
 
 ## More
 
