@@ -74,4 +74,4 @@ const height = imageHeight ?? (isDefaultImage ? 630 : undefined);
 <meta name="twitter:description" content={social} />
 <meta name="twitter:image" content={image} />
 <meta name="twitter:image:alt" content={imageAlt} />
-{jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />}
+{jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd).replace(/</g, "\\u003c")} />}
